@@ -46,6 +46,16 @@ from metrics import (
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 
 
+def format_duration(seconds: float) -> str:
+    """Format elapsed seconds as h:mm:ss or m:ss for readable logs."""
+    seconds = max(0, int(round(seconds)))
+    hours, remainder = divmod(seconds, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="configs/smoke.json")
@@ -228,6 +238,7 @@ def main() -> int:
     log("Starting H1 baseline smoke test")
     log(f"work_dir={work_dir}; out_dir={out_dir}; smoke_n={smoke_n}")
 
+    stage_started = time.perf_counter()
     if args.model_path:
         model_path = Path(args.model_path)
         if not model_path.exists():
@@ -243,7 +254,9 @@ def main() -> int:
         )
     model_hash = sha256_file(model_path)
     log(f"Model downloaded: {model_path} | sha256={model_hash}")
+    log(f"Stage time (model ready): {format_duration(time.perf_counter() - stage_started)}")
 
+    stage_started = time.perf_counter()
     dataset_dir = work_dir / "dataset"
     dataset_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -263,11 +276,14 @@ def main() -> int:
             archive.extractall(dataset_dir)
         dataset_root = find_dataset_root(dataset_dir)
         log(f"Dataset extracted to: {dataset_root}")
+    log(f"Stage time (dataset ready): {format_duration(time.perf_counter() - stage_started)}")
 
+    stage_started = time.perf_counter()
     subset_root = work_dir / "eval_subset"
     selected = build_eval_subset(dataset_root, subset_root, smoke_n, seed, log)
     yaml_path = subset_root / "data.yaml"
     log(f"Evaluation subset ready: {len(selected)} image/label pairs | yaml={yaml_path}")
+    log(f"Stage time (subset): {format_duration(time.perf_counter() - stage_started)}")
 
     model = YOLO(str(model_path))
     apply_legacy_proto_compatibility(model, log)
@@ -279,6 +295,7 @@ def main() -> int:
     val_metrics: dict[str, float] = {}
     val_error = None
     if not args.skip_val:
+        stage_started = time.perf_counter()
         try:
             log("Running Ultralytics model.val on the subset (confidence 0.001 for mAP)")
             val = model.val(
@@ -300,8 +317,10 @@ def main() -> int:
         except Exception as exc:  # keep the custom evaluation useful even if Ultralytics val fails
             val_error = repr(exc)
             log(f"[warn] model.val failed; continuing with custom mask metrics: {val_error}")
+        log(f"Stage time (model.val): {format_duration(time.perf_counter() - stage_started)}")
 
     log(f"Running predictions on the subset (confidence={conf}, iou={iou_nms}, imgsz={image_size})")
+    prediction_started = time.perf_counter()
     images_dir = subset_root / "test" / "images"
     labels_dir = subset_root / "test" / "labels"
 
@@ -320,7 +339,8 @@ def main() -> int:
         save=False,
         verbose=False,
     )
-    for result in predictor:
+    progress_every = max(1, min(10, len(selected) // 10 or 1))
+    for index, result in enumerate(predictor, start=1):
         image_path = Path(result.path)
         label_path = labels_dir / f"{image_path.stem}.txt"
         height, width = result.orig_shape
@@ -362,8 +382,18 @@ def main() -> int:
         total_fp += m["fp"]
         total_fn += m["fn"]
 
+        if index % progress_every == 0 or index == len(selected):
+            elapsed_pred = time.perf_counter() - prediction_started
+            rate = index / elapsed_pred if elapsed_pred > 0 else 0.0
+            remaining = (len(selected) - index) / rate if rate > 0 else 0.0
+            log(
+                f"Predicted {index}/{len(selected)} images | "
+                f"elapsed {format_duration(elapsed_pred)} | ETA {format_duration(remaining)}"
+            )
+
     if not rows:
         raise RuntimeError("No images were evaluated; inspect the dataset layout and logs")
+    log(f"Stage time (predictions): {format_duration(time.perf_counter() - prediction_started)}")
 
     detection = detection_metrics(det_tp, det_fp, det_fn)
     mean_dice = float(np.mean([row["dice"] for row in rows]))
@@ -465,7 +495,7 @@ def main() -> int:
     log(f"Pooled Dice={pooled['dice']:.4f}; pooled IoU={pooled['iou']:.4f}")
     log(f"Image-level detection F1={detection['f1']:.4f}")
     log(f"Outputs written to: {out_dir}")
-    log(f"Done in {elapsed:.1f}s")
+    log(f"Total elapsed: {format_duration(elapsed)}")
     return 0
 
 

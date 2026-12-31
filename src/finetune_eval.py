@@ -11,6 +11,7 @@ import argparse
 import json
 import shutil
 import sys
+import threading
 import time
 import zipfile
 from datetime import datetime, timezone
@@ -22,6 +23,7 @@ from ultralytics import YOLO
 from smoke_eval import (
     apply_legacy_proto_compatibility,
     find_dataset_root,
+    format_duration,
     git_commit,
     sha256_file,
 )
@@ -84,6 +86,32 @@ def write_training_yaml(dataset_root: Path) -> Path:
     return yaml_path
 
 
+def write_progress(path: Path, status: str, stage: str, started: float) -> None:
+    """Write a small progress file that can be inspected from Drive while Colab runs."""
+    payload = {
+        "status": status,
+        "stage": stage,
+        "updated_utc": datetime.now(timezone.utc).isoformat(),
+        "elapsed_sec": time.perf_counter() - started,
+        "elapsed_hms": format_duration(time.perf_counter() - started),
+    }
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def start_heartbeat(log, progress_path: Path, started: float, interval: float = 30.0):
+    """Print elapsed time and update progress.json every ``interval`` seconds."""
+    stop_event = threading.Event()
+
+    def worker() -> None:
+        while not stop_event.wait(interval):
+            write_progress(progress_path, "running", "training", started)
+            log(f"Still fine-tuning... elapsed {format_duration(time.perf_counter() - started)}")
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    return stop_event, thread
+
+
 def main() -> int:
     args = parse_args()
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
@@ -101,10 +129,15 @@ def main() -> int:
     started = time.perf_counter()
     log("Starting H1 light fine-tuning")
     log(f"work_dir={work_dir}; out_dir={out_dir}")
+    progress_path = out_dir / "progress.json"
+    write_progress(progress_path, "starting", "setup", started)
 
+    stage_started = time.perf_counter()
     dataset_root = ensure_dataset(work_dir, config, log)
     data_yaml = write_training_yaml(dataset_root)
+    log(f"Stage time (dataset ready): {format_duration(time.perf_counter() - stage_started)}")
 
+    stage_started = time.perf_counter()
     if args.base_checkpoint:
         base_path = Path(args.base_checkpoint)
         if not base_path.exists():
@@ -119,6 +152,7 @@ def main() -> int:
         )
     base_hash = sha256_file(base_path)
     log(f"Starting checkpoint: {base_path} | sha256={base_hash}")
+    log(f"Stage time (checkpoint ready): {format_duration(time.perf_counter() - stage_started)}")
 
     model = YOLO(str(base_path))
     apply_legacy_proto_compatibility(model, log)
@@ -129,25 +163,38 @@ def main() -> int:
         f"epochs={config['epochs']}, imgsz={config['img_size']}, batch={config['batch']}, "
         f"lr0={config['lr0']}, freeze={config['freeze']}, seed={config['seed']}"
     )
-    model.train(
-        data=str(data_yaml),
-        epochs=int(config["epochs"]),
-        imgsz=int(config["img_size"]),
-        batch=int(config["batch"]),
-        lr0=float(config["lr0"]),
-        lrf=float(config.get("lrf", 0.1)),
-        freeze=config["freeze"],
-        seed=int(config["seed"]),
-        workers=2,
-        device=0,
-        patience=int(config.get("patience", 5)),
-        project=str(project),
-        name=config["experiment_id"],
-        exist_ok=True,
-        plots=False,
-        verbose=True,
-    )
+    log("Heartbeat will be printed every 30 seconds and progress.json is updated on Drive.")
+    write_progress(progress_path, "running", "training", started)
+    heartbeat_stop, heartbeat_thread = start_heartbeat(log, progress_path, started, interval=30.0)
+    training_started = time.perf_counter()
+    training_ok = False
+    try:
+        model.train(
+            data=str(data_yaml),
+            epochs=int(config["epochs"]),
+            imgsz=int(config["img_size"]),
+            batch=int(config["batch"]),
+            lr0=float(config["lr0"]),
+            lrf=float(config.get("lrf", 0.1)),
+            freeze=config["freeze"],
+            seed=int(config["seed"]),
+            workers=2,
+            device=0,
+            patience=int(config.get("patience", 5)),
+            project=str(project),
+            name=config["experiment_id"],
+            exist_ok=True,
+            plots=False,
+            verbose=True,
+        )
+        training_ok = True
+    finally:
+        heartbeat_stop.set()
+        heartbeat_thread.join(timeout=2.0)
+        write_progress(progress_path, "completed" if training_ok else "failed", "training", started)
+    log(f"Stage time (training): {format_duration(time.perf_counter() - training_started)}")
 
+    stage_started = time.perf_counter()
     save_dir = Path(getattr(model.trainer, "save_dir", project / config["experiment_id"]))
     best_ckpt = save_dir / "weights" / "best.pt"
     if not best_ckpt.exists():
@@ -182,9 +229,11 @@ def main() -> int:
         json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     (out_dir / "train.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+    log(f"Stage time (save outputs): {format_duration(time.perf_counter() - stage_started)}")
     log(f"Fine-tuned checkpoint copied to: {saved_best}")
     log(f"SHA-256: {best_hash}")
-    log(f"Done in {elapsed:.1f}s")
+    log(f"Total elapsed: {format_duration(elapsed)}")
+    write_progress(progress_path, "completed", "done", started)
     return 0
 
 

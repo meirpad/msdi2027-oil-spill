@@ -9,6 +9,7 @@ Mục tiêu buổi chiều đầu tiên là kiểm tra một vòng thật, khôn
 3. Chạy baseline trên **100 ảnh test** (seed 42).
 4. Tính mask Dice/IoU nhị phân, mask mAP và F1 mức ảnh.
 5. Ghi `results.csv`, `metrics.json`, `per_image.csv`, `run.log` vào Google Drive.
+6. In thời gian từng giai đoạn, tiến độ mỗi 10 ảnh và ETA; cuối cùng in tổng thời gian.
 
 ## Cấu trúc
 
@@ -87,6 +88,7 @@ Notebook này:
 - chọn checkpoint bằng `val/images` (960 ảnh), **không dùng test**;
 - lưu checkpoint tại Drive `06_Experiments/R1L_E02_H1_finetune5/best.pt`;
 - đánh giá lại trên đúng 100 ảnh test đã khóa, so sánh với E01.
+- in heartbeat mỗi 30 giây và cập nhật `progress.json` để biết đã chạy bao lâu.
 
 Cấu hình hiện tại: `lr0=0.0005`, `batch=16`, `imgsz=640`, `freeze=null`, `seed=42`. Thời gian ước tính 20–40 phút trên T4.
 
