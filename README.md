@@ -1,0 +1,86 @@
+# MSDI 2027 oil-spill smoke test (R1-Lite)
+
+Repo thử nghiệm quy trình bán tự động: **GitHub → Colab T4 → Google Drive → DeepSeek**.
+
+Mục tiêu buổi chiều đầu tiên là kiểm tra một vòng thật, không phải tối ưu SOTA:
+
+1. Tải checkpoint **H1 YOLO26s-seg** đã huấn luyện sẵn.
+2. Tải dataset **Refined SOS dạng YOLO**.
+3. Chạy baseline trên **100 ảnh test** (seed 42).
+4. Tính mask Dice/IoU nhị phân, mask mAP và F1 mức ảnh.
+5. Ghi `results.csv`, `metrics.json`, `per_image.csv`, `run.log` vào Google Drive.
+
+## Cấu trúc
+
+```text
+configs/smoke.json             # cấu hình chạy smoke
+src/metrics.py                 # metric Dice/IoU, chuyển polygon → mask
+src/smoke_eval.py              # tải dữ liệu/model, chạy đánh giá, ghi kết quả
+tests/test_metrics.py          # unit test metric (chạy local không cần GPU)
+notebooks/colab_smoke_H1.ipynb # notebook Colab
+requirements.txt
+```
+
+## 1. Đưa code lên GitHub (Git CLI)
+
+Tạo một repository **rỗng** trên GitHub, ví dụ `msdi2027-oil-spill`. Nếu mới có tài khoản, tạo tại https://github.com/signup.
+
+```powershell
+cd D:\Research\automated\msdi2027-oil-spill
+git remote add origin https://github.com/<USER>/msdi2027-oil-spill.git
+git branch -M main
+git push -u origin main
+```
+
+- Thay `<USER>` bằng username GitHub.
+- Nếu prompt mật khẩu, dùng **Personal Access Token** (PAT) thay cho mật khẩu, hoặc đăng nhập bằng Git Credential Manager.
+- Không dán PAT/token vào chat, README hoặc notebook.
+- Repo cần **public** trong buổi test để Colab clone không cần token. Không có dữ liệu/khóa bí mật nào được đưa lên repo.
+
+## 2. Chạy trên Colab
+
+1. Mở notebook `notebooks/colab_smoke_H1.ipynb` trên GitHub → nút **Open in Colab**, hoặc upload notebook lên Colab.
+2. Chọn **Runtime → Change runtime type → T4 GPU**.
+3. Trong ô đầu tiên, thay `YOUR_USERNAME` bằng username GitHub.
+4. Chạy lần lượt các ô:
+   - mount Google Drive;
+   - clone repo public và cài `requirements.txt`;
+   - gọi `src/smoke_eval.py`;
+   - đọc kết quả.
+
+Kết quả được ghi tại:
+
+```text
+/content/drive/MyDrive/MSDI2027_OilSpill/07_Results/smoke100_<UTC timestamp>/
+```
+
+Lần tải đầu sẽ tải dataset khoảng 460 MB, model khoảng 21 MB. Nếu Colab ngắt, chạy lại notebook; `hf_hub_download` dùng cache.
+
+## 3. Kết quả và bước phân tích
+
+- `results.csv`: một dòng cho lần chạy baseline.
+- `metrics.json`: cấu hình, hash checkpoint, metric chi tiết và lỗi (nếu có).
+- `per_image.csv`: Dice/IoU từng ảnh để tìm ca lỗi.
+- `run.log`: log tải/tiến trình.
+
+Sau khi có CSV, tải `results.csv` (và nếu cần `per_image.csv`) vào **DeepSeek Chat** hoặc dùng API để phân tích. Chỉ coi đề xuất của AI là giả thuyết cần duyệt.
+
+## 4. Chạy full test sau khi smoke test ổn
+
+Sửa `smoke_n` trong `configs/smoke.json` từ `100` thành `0`, đổi `experiment_id`, rồi chạy lại. Chạy full là 1.615 ảnh. Không dùng test để chọn siêu tham số.
+
+## 5. Lưu ý khoa học và giấy phép
+
+- H1 là model cộng đồng **chưa được kiểm chứng độc lập**; metric trong model card là do tác giả báo cáo. Kết quả smoke test không thay thế tái lập đầy đủ.
+- Split YOLO có cảnh báo tile cùng scene có thể nằm ở các split khác nhau; ghi rõ hạn chế khi báo cáo.
+- H1 weights: **AGPL-3.0**; dataset: **CC BY 4.0**. Nếu phát hành code/trọng số phái sinh, tuân thủ AGPL và ghi công.
+- Chưa chọn giấy phép cho repo này; để **private** cho đến khi nhóm quyết định. Trong buổi test có thể public tạm thời vì repo chỉ chứa code.
+- Không đưa dataset, checkpoint, token, API key lên GitHub.
+
+## 6. Kiểm tra local (không cần GPU)
+
+```powershell
+cd D:\Research\automated\msdi2027-oil-spill
+python -m unittest discover -s tests -v
+python -m py_compile src/smoke_eval.py src/metrics.py
+```

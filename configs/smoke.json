@@ -1,0 +1,13 @@
+{
+  "model_repo": "berkimren/sar-oil-spill-refined-yolo26s-seg-640-v1",
+  "model_file": "best.pt",
+  "dataset_repo": "berkimren/sar-oil-spill-refined-yoloseg",
+  "dataset_file": "SAROilSpillRefined_EVREN_YOLOSEG.zip",
+  "experiment_id": "R1L_E01_H1_baseline_smoke100",
+  "smoke_n": 100,
+  "seed": 42,
+  "img_size": 640,
+  "conf": 0.25,
+  "iou_nms": 0.7,
+  "batch": 8
+}
