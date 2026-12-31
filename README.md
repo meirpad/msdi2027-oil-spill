@@ -22,6 +22,7 @@ src/metrics.py                 # metric Dice/IoU, chuyển polygon → mask
 src/smoke_eval.py              # tải dữ liệu/model, chạy đánh giá, ghi kết quả
 src/finetune_eval.py           # fine-tune nhẹ từ H1, chọn checkpoint bằng val
 src/calibrate_threshold.py     # quét ngưỡng trên validation, chọn ngưỡng
+src/offline_analysis.py        # bảng + 5 hình từ CSV E01/E03, không cần GPU
 tests/test_metrics.py          # unit test metric (chạy local không cần GPU)
 notebooks/colab_smoke_H1.ipynb # notebook Colab
 notebooks/colab_finetune_H1.ipynb # notebook Colab cho E02
