@@ -23,6 +23,7 @@ src/smoke_eval.py              # tải dữ liệu/model, chạy đánh giá, gh
 src/finetune_eval.py           # fine-tune nhẹ từ H1, chọn checkpoint bằng val
 src/calibrate_threshold.py     # quét ngưỡng trên validation, chọn ngưỡng
 src/offline_analysis.py        # bảng + 5 hình từ CSV E01/E03, không cần GPU
+src/extra_offline_analysis.py  # sai số diện tích + độ nhạy mask toàn tile (CPU)
 tests/test_metrics.py          # unit test metric (chạy local không cần GPU)
 notebooks/colab_smoke_H1.ipynb # notebook Colab
 notebooks/colab_finetune_H1.ipynb # notebook Colab cho E02
