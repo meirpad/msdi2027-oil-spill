@@ -28,6 +28,7 @@ import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from types import MethodType
 
 import cv2
 import numpy as np
@@ -154,6 +155,31 @@ def numeric_dict(data: dict) -> dict[str, float]:
     return out
 
 
+def apply_legacy_proto_compatibility(model, log) -> int:
+    """Bridge older YOLO26-seg checkpoints to newer Ultralytics heads.
+
+    Some checkpoints store a single-scale Proto module while the newer Segment26
+    head passes the full feature list to it. If the proto module has no
+    ``feat_refine`` layers, it expects a single tensor (the P3 feature map).
+    For those heads only, call the proto with ``x[0]`` instead of ``x``.
+    """
+    patched = 0
+    for module in model.model.modules():
+        proto = getattr(module, "proto", None)
+        if proto is None or not hasattr(module, "_forward_proto"):
+            continue
+        if hasattr(proto, "feat_refine"):
+            continue
+        module._forward_proto = MethodType(lambda self, x: self.proto(x[0]), module)
+        patched += 1
+    if patched:
+        log(
+            f"Applied legacy Proto compatibility to {patched} head(s): "
+            "single-scale proto now receives feature map x[0]"
+        )
+    return patched
+
+
 def main() -> int:
     args = parse_args()
     config_path = Path(args.config)
@@ -219,6 +245,7 @@ def main() -> int:
     log(f"Evaluation subset ready: {len(selected)} image/label pairs | yaml={yaml_path}")
 
     model = YOLO(str(model_path))
+    apply_legacy_proto_compatibility(model, log)
     class_names = getattr(model, "names", {})
     log(f"Model classes: {class_names}")
     if len(class_names) != 1:
