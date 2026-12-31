@@ -41,6 +41,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config", default="configs/calibrate.json")
     parser.add_argument("--work-dir", default="/content/h1_smoke_work")
     parser.add_argument("--out-dir", default="/content/drive/MyDrive/MSDI2027_OilSpill/07_Results/E03_calibration")
+    parser.add_argument("--img-size", type=int, default=None, help="Override image size (e.g. 640 or 768)")
+    parser.add_argument("--augment", action="store_true", help="Use Ultralytics test-time augmentation (hflip TTA)")
     return parser.parse_args()
 
 
@@ -63,10 +65,11 @@ def main() -> int:
     min_conf = float(config.get("min_conf", 0.01))
     if min_conf > min(thresholds):
         raise ValueError("config min_conf must be <= the smallest threshold")
-    image_size = int(config["img_size"])
+    image_size = int(args.img_size) if args.img_size else int(config["img_size"])
+    augment = bool(args.augment)
     iou_nms = float(config["iou_nms"])
     log("Starting inference-only threshold calibration on validation")
-    log(f"thresholds={thresholds}; imgsz={image_size}; iou_nms={iou_nms}; min_conf={min_conf}")
+    log(f"thresholds={thresholds}; imgsz={image_size}; tta={augment}; iou_nms={iou_nms}; min_conf={min_conf}")
 
     stage_started = time.perf_counter()
     dataset_root = ensure_dataset(work_dir, config, log)
@@ -120,6 +123,7 @@ def main() -> int:
         conf=min_conf,
         iou=iou_nms,
         retina_masks=True,
+        augment=augment,
         save=False,
         verbose=False,
     )
@@ -223,6 +227,7 @@ def main() -> int:
         "split": "validation (val/images)",
         "images_evaluated": len(stats[thresholds[0]]["dice"]),
         "img_size": image_size,
+        "tta": augment,
         "iou_nms": iou_nms,
         "min_conf_for_predictions": min_conf,
         "model_repo": config["model_repo"],

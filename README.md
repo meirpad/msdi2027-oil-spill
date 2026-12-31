@@ -24,10 +24,14 @@ src/finetune_eval.py           # fine-tune nhẹ từ H1, chọn checkpoint bằ
 src/calibrate_threshold.py     # quét ngưỡng trên validation, chọn ngưỡng
 src/offline_analysis.py        # bảng + 5 hình từ CSV E01/E03, không cần GPU
 src/extra_offline_analysis.py  # sai số diện tích + độ nhạy mask toàn tile (CPU)
+src/make_architecture_figure.py # sơ đồ kiến trúc H1 + quy trình đánh giá (CPU)
+src/make_data_samples.py       # lưới tile SAR + GT mask, phân bố diện tích (CPU)
 tests/test_metrics.py          # unit test metric (chạy local không cần GPU)
 notebooks/colab_smoke_H1.ipynb # notebook Colab
 notebooks/colab_finetune_H1.ipynb # notebook Colab cho E02
 notebooks/colab_calibration_H1.ipynb # notebook Colab cho E03
+notebooks/colab_TTA_imgsz_H1.ipynb # notebook Colab cho E04 (imgsz × TTA)
+notebooks/colab_data_samples.ipynb # notebook Colab cho hình dữ liệu mẫu (CPU)
 requirements.txt
 ```
 
@@ -113,7 +117,20 @@ Notebook:
 
 Ước tính 5–10 phút trên T4. Không dùng test để chọn ngưỡng.
 
-## 7. Lưu ý khoa học và giấy phép
+## 7. E04 — TTA và kích thước ảnh
+
+```text
+https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/notebooks/colab_TTA_imgsz_H1.ipynb
+```
+
+Quét 4 cấu hình trên validation 960 ảnh: `640/no-TTA`, `640/TTA`, `768/no-TTA`, `768/TTA`; mỗi cấu hình chọn ngưỡng confidence trên validation. Cấu hình tốt nhất theo mean image Dice validation được đánh giá một lần trên full test 1.615 ảnh. Không train, không dùng test để chọn.
+
+## 8. Hình dữ liệu mẫu và kiến trúc
+
+- Notebook CPU: `notebooks/colab_data_samples.ipynb` tạo lưới 6 tile SAR + ground-truth overlay và biểu đồ phân bố diện tích.
+- Sơ đồ H1 và quy trình đánh giá đã tạo sẵn tại `07_Results/architecture_figures/` trên Drive; script `src/make_architecture_figure.py`.
+
+## 9. Lưu ý khoa học và giấy phép
 
 - H1 là model cộng đồng **chưa được kiểm chứng độc lập**; metric trong model card là do tác giả báo cáo. Kết quả smoke test không thay thế tái lập đầy đủ.
 - Split YOLO có cảnh báo tile cùng scene có thể nằm ở các split khác nhau; ghi rõ hạn chế khi báo cáo.
@@ -121,7 +138,7 @@ Notebook:
 - Chưa chọn giấy phép cho repo này; để **private** cho đến khi nhóm quyết định. Trong buổi test có thể public tạm thời vì repo chỉ chứa code.
 - Không đưa dataset, checkpoint, token, API key lên GitHub.
 
-## 6. Kiểm tra local (không cần GPU)
+## 10. Kiểm tra local (không cần GPU)
 
 ```powershell
 cd D:\Research\automated\msdi2027-oil-spill

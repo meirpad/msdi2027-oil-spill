@@ -70,6 +70,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--experiment-id", default=None, help="Override experiment_id from config")
     parser.add_argument("--model-label", default=None, help="Override model label in results.csv")
     parser.add_argument("--conf", type=float, default=None, help="Override confidence threshold from config")
+    parser.add_argument("--img-size", type=int, default=None, help="Override image size from config")
+    parser.add_argument("--augment", action="store_true", help="Use Ultralytics test-time augmentation (hflip TTA)")
     return parser.parse_args()
 
 
@@ -230,7 +232,8 @@ def main() -> int:
     smoke_n = config["smoke_n"] if args.smoke_n is None else args.smoke_n
     experiment_id = args.experiment_id or config["experiment_id"]
     model_label = args.model_label or config.get("model_label", "YOLO26s-seg (H1)")
-    image_size = int(config["img_size"])
+    image_size = int(args.img_size) if args.img_size else int(config["img_size"])
+    augment = bool(args.augment)
     conf = float(args.conf) if args.conf is not None else float(config["conf"])
     iou_nms = float(config["iou_nms"])
     batch = int(config["batch"])
@@ -337,6 +340,7 @@ def main() -> int:
         conf=conf,
         iou=iou_nms,
         retina_masks=True,
+        augment=augment,
         save=False,
         verbose=False,
     )
@@ -431,6 +435,7 @@ def main() -> int:
         "images_selected": len(selected),
         "images_evaluated": len(rows),
         "img_size": image_size,
+        "tta": augment,
         "conf_threshold": conf,
         "iou_nms": iou_nms,
         "binary_mask_metrics": {
@@ -482,7 +487,7 @@ def main() -> int:
         "inference_ms_mean": summary["inference_ms_mean"],
         "git_commit": summary["git_commit"],
         "status": "smoke_completed",
-        "notes": "Baseline checkpoint, no fine-tuning; subset only, not the full official test set",
+        "notes": f"TTA={'on' if augment else 'off'}; checkpoint evaluated as supplied; see metrics.json for split and details",
     }
     results_path = out_dir / "results.csv"
     with results_path.open("w", newline="", encoding="utf-8") as handle:
