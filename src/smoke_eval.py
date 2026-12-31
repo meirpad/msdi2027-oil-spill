@@ -69,6 +69,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model-path", default=None, help="Use a local checkpoint instead of downloading H1")
     parser.add_argument("--experiment-id", default=None, help="Override experiment_id from config")
     parser.add_argument("--model-label", default=None, help="Override model label in results.csv")
+    parser.add_argument("--conf", type=float, default=None, help="Override confidence threshold from config")
     return parser.parse_args()
 
 
@@ -230,7 +231,7 @@ def main() -> int:
     experiment_id = args.experiment_id or config["experiment_id"]
     model_label = args.model_label or config.get("model_label", "YOLO26s-seg (H1)")
     image_size = int(config["img_size"])
-    conf = float(config["conf"])
+    conf = float(args.conf) if args.conf is not None else float(config["conf"])
     iou_nms = float(config["iou_nms"])
     batch = int(config["batch"])
     seed = int(config["seed"])

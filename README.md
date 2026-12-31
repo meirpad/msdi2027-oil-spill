@@ -17,12 +17,15 @@ Mục tiêu buổi chiều đầu tiên là kiểm tra một vòng thật, khôn
 configs/smoke.json             # cấu hình chạy smoke
 configs/finetune.json          # cấu hình fine-tune 5 epoch
 configs/eval_finetune.json     # cấu hình đánh giá checkpoint fine-tune
+configs/calibrate.json         # ngưỡng confidence cho E03 (chỉ validation)
 src/metrics.py                 # metric Dice/IoU, chuyển polygon → mask
 src/smoke_eval.py              # tải dữ liệu/model, chạy đánh giá, ghi kết quả
 src/finetune_eval.py           # fine-tune nhẹ từ H1, chọn checkpoint bằng val
+src/calibrate_threshold.py     # quét ngưỡng trên validation, chọn ngưỡng
 tests/test_metrics.py          # unit test metric (chạy local không cần GPU)
 notebooks/colab_smoke_H1.ipynb # notebook Colab
 notebooks/colab_finetune_H1.ipynb # notebook Colab cho E02
+notebooks/colab_calibration_H1.ipynb # notebook Colab cho E03
 requirements.txt
 ```
 
@@ -92,7 +95,23 @@ Notebook này:
 
 Cấu hình hiện tại: `lr0=0.0005`, `batch=16`, `imgsz=640`, `freeze=null`, `seed=42`. Thời gian ước tính 20–40 phút trên T4.
 
-## 6. Lưu ý khoa học và giấy phép
+## 6. E03 — hiệu chỉnh ngưỡng, chỉ suy luận
+
+**E02 đã bị loại** vì nhánh mask hỏng sau khi fine-tune. E03 thay thế bằng một thí nghiệm chỉ suy luận, tốn ít GPU:
+
+```text
+https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/notebooks/colab_calibration_H1.ipynb
+```
+
+Notebook:
+
+- chạy H1 trên 960 ảnh validation với confidence thấp;
+- đánh giá nhiều ngưỡng trên cùng dự đoán và chọn ngưỡng theo mean image Dice trên validation;
+- đánh giá full test 1.615 ảnh **một lần** với ngưỡng đã chọn.
+
+Ước tính 5–10 phút trên T4. Không dùng test để chọn ngưỡng.
+
+## 7. Lưu ý khoa học và giấy phép
 
 - H1 là model cộng đồng **chưa được kiểm chứng độc lập**; metric trong model card là do tác giả báo cáo. Kết quả smoke test không thay thế tái lập đầy đủ.
 - Split YOLO có cảnh báo tile cùng scene có thể nằm ở các split khác nhau; ghi rõ hạn chế khi báo cáo.
