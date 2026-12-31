@@ -56,6 +56,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--smoke-n", type=int, default=None, help="Override config smoke_n; 0 means all test images")
     parser.add_argument("--skip-val", action="store_true", help="Skip Ultralytics model.val and only run custom metrics")
+    parser.add_argument("--model-path", default=None, help="Use a local checkpoint instead of downloading H1")
+    parser.add_argument("--experiment-id", default=None, help="Override experiment_id from config")
+    parser.add_argument("--model-label", default=None, help="Override model label in results.csv")
     return parser.parse_args()
 
 
@@ -161,8 +164,23 @@ def apply_legacy_proto_compatibility(model, log) -> int:
     Some checkpoints store a single-scale Proto module while the newer Segment26
     head passes the full feature list to it. If the proto module has no
     ``feat_refine`` layers, it expects a single tensor (the P3 feature map).
-    For those heads only, call the proto with ``x[0]`` instead of ``x``.
+    The class-level patch also survives trainer model reconstruction; normal
+    multi-scale Proto26 models keep the original list-based call.
     """
+    try:
+        from ultralytics.nn.modules.head import Segment26
+
+        if not getattr(Segment26._forward_proto, "_legacy_proto_safe", False):
+            def _forward_proto_safe(self, x):
+                if hasattr(self.proto, "feat_refine"):
+                    return self.proto(x)
+                return self.proto(x[0])
+
+            _forward_proto_safe._legacy_proto_safe = True
+            Segment26._forward_proto = _forward_proto_safe
+    except Exception:
+        pass
+
     patched = 0
     for module in model.model.modules():
         proto = getattr(module, "proto", None)
@@ -199,6 +217,8 @@ def main() -> int:
 
     started = time.perf_counter()
     smoke_n = config["smoke_n"] if args.smoke_n is None else args.smoke_n
+    experiment_id = args.experiment_id or config["experiment_id"]
+    model_label = args.model_label or config.get("model_label", "YOLO26s-seg (H1)")
     image_size = int(config["img_size"])
     conf = float(config["conf"])
     iou_nms = float(config["iou_nms"])
@@ -208,14 +228,19 @@ def main() -> int:
     log("Starting H1 baseline smoke test")
     log(f"work_dir={work_dir}; out_dir={out_dir}; smoke_n={smoke_n}")
 
-    model_dir = work_dir / "model"
-    model_path = Path(
-        hf_hub_download(
-            repo_id=config["model_repo"],
-            filename=config["model_file"],
-            local_dir=str(model_dir),
+    if args.model_path:
+        model_path = Path(args.model_path)
+        if not model_path.exists():
+            raise FileNotFoundError(f"Checkpoint not found: {model_path}")
+    else:
+        model_dir = work_dir / "model"
+        model_path = Path(
+            hf_hub_download(
+                repo_id=config["model_repo"],
+                filename=config["model_file"],
+                local_dir=str(model_dir),
+            )
         )
-    )
     model_hash = sha256_file(model_path)
     log(f"Model downloaded: {model_path} | sha256={model_hash}")
 
@@ -265,7 +290,7 @@ def main() -> int:
                 iou=iou_nms,
                 workers=2,
                 project=str(work_dir / "val_runs"),
-                name=config["experiment_id"],
+                name=experiment_id,
                 exist_ok=True,
                 plots=False,
                 verbose=False,
@@ -359,7 +384,7 @@ def main() -> int:
 
     elapsed = time.perf_counter() - started
     summary = {
-        "experiment_id": config["experiment_id"],
+        "experiment_id": experiment_id,
         "status": "smoke_completed",
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "git_commit": git_commit(),
@@ -400,9 +425,9 @@ def main() -> int:
     (out_dir / "metrics.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     results_row = {
-        "experiment_id": config["experiment_id"],
+        "experiment_id": experiment_id,
         "date_utc": summary["created_utc"],
-        "model": "YOLO26s-seg (H1)",
+        "model": model_label,
         "checkpoint_source": config["model_repo"] + " :: " + config["model_file"],
         "checkpoint_sha256": model_hash,
         "dataset": config["dataset_repo"],

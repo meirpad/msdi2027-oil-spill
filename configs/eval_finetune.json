@@ -1,0 +1,14 @@
+{
+  "experiment_id": "R1L_E02_H1_finetune5_smoke100",
+  "model_label": "YOLO26s-seg (H1 fine-tuned 5 epochs)",
+  "model_repo": "berkimren/sar-oil-spill-refined-yolo26s-seg-640-v1",
+  "model_file": "best.pt",
+  "dataset_repo": "berkimren/sar-oil-spill-refined-yoloseg",
+  "dataset_file": "SAROilSpillRefined_EVREN_YOLOSEG.zip",
+  "smoke_n": 100,
+  "seed": 42,
+  "img_size": 640,
+  "conf": 0.25,
+  "iou_nms": 0.7,
+  "batch": 8
+}

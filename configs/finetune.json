@@ -1,0 +1,15 @@
+{
+  "experiment_id": "R1L_E02_H1_finetune5",
+  "model_repo": "berkimren/sar-oil-spill-refined-yolo26s-seg-640-v1",
+  "model_file": "best.pt",
+  "dataset_repo": "berkimren/sar-oil-spill-refined-yoloseg",
+  "dataset_file": "SAROilSpillRefined_EVREN_YOLOSEG.zip",
+  "epochs": 5,
+  "img_size": 640,
+  "batch": 16,
+  "lr0": 0.0005,
+  "lrf": 0.1,
+  "freeze": null,
+  "seed": 42,
+  "patience": 3
+}

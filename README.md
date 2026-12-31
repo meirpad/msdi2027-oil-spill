@@ -14,10 +14,14 @@ Mục tiêu buổi chiều đầu tiên là kiểm tra một vòng thật, khôn
 
 ```text
 configs/smoke.json             # cấu hình chạy smoke
+configs/finetune.json          # cấu hình fine-tune 5 epoch
+configs/eval_finetune.json     # cấu hình đánh giá checkpoint fine-tune
 src/metrics.py                 # metric Dice/IoU, chuyển polygon → mask
 src/smoke_eval.py              # tải dữ liệu/model, chạy đánh giá, ghi kết quả
+src/finetune_eval.py           # fine-tune nhẹ từ H1, chọn checkpoint bằng val
 tests/test_metrics.py          # unit test metric (chạy local không cần GPU)
 notebooks/colab_smoke_H1.ipynb # notebook Colab
+notebooks/colab_finetune_H1.ipynb # notebook Colab cho E02
 requirements.txt
 ```
 
@@ -69,7 +73,24 @@ Sau khi có CSV, tải `results.csv` (và nếu cần `per_image.csv`) vào **De
 
 Sửa `smoke_n` trong `configs/smoke.json` từ `100` thành `0`, đổi `experiment_id`, rồi chạy lại. Chạy full là 1.615 ảnh. Không dùng test để chọn siêu tham số.
 
-## 5. Lưu ý khoa học và giấy phép
+## 5. Fine-tune nhẹ (E02)
+
+Chỉ chạy sau khi E01 thành công. Mở:
+
+```text
+https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/notebooks/colab_finetune_H1.ipynb
+```
+
+Notebook này:
+
+- fine-tune 5 epoch từ H1 `best.pt` trên `train/images`;
+- chọn checkpoint bằng `val/images` (960 ảnh), **không dùng test**;
+- lưu checkpoint tại Drive `06_Experiments/R1L_E02_H1_finetune5/best.pt`;
+- đánh giá lại trên đúng 100 ảnh test đã khóa, so sánh với E01.
+
+Cấu hình hiện tại: `lr0=0.0005`, `batch=16`, `imgsz=640`, `freeze=null`, `seed=42`. Thời gian ước tính 20–40 phút trên T4.
+
+## 6. Lưu ý khoa học và giấy phép
 
 - H1 là model cộng đồng **chưa được kiểm chứng độc lập**; metric trong model card là do tác giả báo cáo. Kết quả smoke test không thay thế tái lập đầy đủ.
 - Split YOLO có cảnh báo tile cùng scene có thể nằm ở các split khác nhau; ghi rõ hạn chế khi báo cáo.
