@@ -27,7 +27,9 @@ src/extra_offline_analysis.py  # sai số diện tích + độ nhạy mask toàn
 src/make_architecture_figure.py # sơ đồ kiến trúc H1 + quy trình đánh giá (CPU)
 src/make_data_samples.py       # lưới tile SAR + GT mask, phân bố diện tích (CPU)
 src/prepare_hardneg_pilot.py    # tạo pilot Refined SOS + OSD Class_0 hard negatives
-src/train_hardneg_pilot.py      # train 1 epoch official YOLO-seg, kiểm tra mask + look-alike
+src/train_hardneg_pilot.py      # train một nhánh official YOLO-seg; mAP + mIoU/Dice + look-alike
+src/analyze_controlled_pilot.py # bootstrap cặp + McNemar cho HNC (CPU)
+src/prepare_lookalike_eval.py   # tạo đúng 1.000 ảnh OSD holdout cho đánh giá H1 (CPU)
 tests/test_metrics.py          # unit test metric (chạy local không cần GPU)
 notebooks/colab_smoke_H1.ipynb # notebook Colab
 notebooks/colab_finetune_H1.ipynb # notebook Colab cho E02
@@ -37,6 +39,7 @@ notebooks/colab_data_samples.ipynb # notebook Colab cho hình dữ liệu mẫu 
 notebooks/colab_hardneg_pilot.ipynb # notebook Colab pilot hard-negative 1 epoch
 notebooks/colab_hardneg_pilot_e5.ipynb # HNP02: kiểm tra đường học tập 5 epoch
 notebooks/colab_hardneg_controlled_pilot.ipynb # HNC: SOS-only so với SOS + negative
+notebooks/colab_H1_lookalike_1000.ipynb # H1 E01/E03 inference trên 1.000 look-alike
 requirements.txt
 ```
 
@@ -172,6 +175,29 @@ Notebook tạo hai dataset khớp nhau: 600 dương train, 200 dương validatio
 Notebook báo cáo **mask/box mAP** (metric instance của Ultralytics) và **mIoU/Dice nhị phân** tự tính sau khi gộp instance mask ở conf 0,10/0,25/0,50, cùng cách đo với E01/E03. Hai họ metric bổ sung cho nhau, không thay thế nhau; HNC dùng validation 200 ảnh nên không so trực tiếp số mIoU với E03 test 1.615 ảnh.
 
 Đây vẫn là pilot một seed, 600 ảnh dương; chưa phải thí nghiệm cuối trên toàn bộ dữ liệu.
+
+Kết quả HNC tại `conf=0.10` (cả hai nhánh đều tốt nhất tại ngưỡng này trong ba ngưỡng đã quét):
+
+| Chỉ số | SOS-only | SOS + 150 negative | Thay đổi |
+|---|---:|---:|---:|
+| mIoU nhị phân | 0,6129 | 0,6013 | −1,15 điểm %, bootstrap 95% CI [−2,94; +0,63] |
+| Dice nhị phân | 0,7390 | 0,7291 | −0,99 điểm %, 95% CI [−2,82; +0,80] |
+| Mask mAP@50 | 0,3291 | 0,3273 | −0,18 điểm % |
+| Mask mAP@50–95 | 0,1033 | 0,1149 | +1,16 điểm % |
+| Ảnh dầu được phát hiện | 197/200 | 200/200 | +3 ảnh |
+| **Look-alike FP ảnh** | **823/1.000 = 82,3%** | **43/1.000 = 4,3%** | **−78,0 điểm %, 95% CI [−80,5; −75,4]; McNemar p ≈ 3,15e−235** |
+
+Ở conf 0,10 không có ảnh nào treatment báo nhầm mà control không báo nhầm: 780 ca control-only, 0 ca treatment-only. Tuy nhiên ở conf 0,25 treatment giảm mIoU còn 0,4629 (so với 0,5515 của control) và giảm box mAP50; model có dịch chuyển confidence. Vì vậy phải chốt ngưỡng trên validation, không chọn ngưỡng theo test, và không tuyên bố treatment tốt hơn ở mọi ngưỡng.
+
+Phân tích cặp đầy đủ: `analysis/statistical_analysis.json` (bản trên Drive trong thư mục `06_Experiments/hardneg_controlled_pilot_e5/`). Đây là **pilot một seed, 600 ảnh dương, 5 epoch**; chưa phải kết quả cuối.
+
+### Kiểm tra tiếp theo — H1 trên cùng 1.000 look-alike
+
+```text
+https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/notebooks/colab_H1_lookalike_1000.ipynb
+```
+
+Chạy suy luận H1 E03 (`conf=0.10`) và H1 E01 (`conf=0.25`) trên đúng 1.000 ảnh look-alike của HNC, không train. Kết quả sẽ cho biết mô hình pretrained trên dầu loang có báo nhầm look-alike hay không, và giúp đặt kết quả hard-negative của official YOLO vào đúng bối cảnh. Không so trực tiếp H1 với official như cùng một checkpoint.
 
 ## 9. Hình dữ liệu mẫu và kiến trúc
 
