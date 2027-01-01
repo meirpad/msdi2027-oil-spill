@@ -35,6 +35,7 @@ notebooks/colab_calibration_H1.ipynb # notebook Colab cho E03
 notebooks/colab_TTA_imgsz_H1.ipynb # notebook Colab cho E04 (imgsz × TTA)
 notebooks/colab_data_samples.ipynb # notebook Colab cho hình dữ liệu mẫu (CPU)
 notebooks/colab_hardneg_pilot.ipynb # notebook Colab pilot hard-negative 1 epoch
+notebooks/colab_hardneg_pilot_e5.ipynb # HNP02: kiểm tra đường học tập 5 epoch
 requirements.txt
 ```
 
@@ -130,7 +131,7 @@ https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/no
 
 Quét 4 cấu hình trên validation 960 ảnh: `640/no-TTA`, `640/TTA`, `768/no-TTA`, `768/TTA`; mỗi cấu hình chọn ngưỡng confidence trên validation. Cấu hình tốt nhất theo mean image Dice validation được đánh giá một lần trên full test 1.615 ảnh. Không train, không dùng test để chọn.
 
-## 8. Pilot hard-negative fine-tuning 1 epoch (official YOLO-seg)
+## 8. Hard-negative pilot với official YOLO-seg
 
 ```text
 https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/notebooks/colab_hardneg_pilot.ipynb
@@ -140,12 +141,22 @@ Pilot chỉ để kiểm tra nhánh mask của checkpoint Ultralytics chính th�
 
 - Refined SOS: 600 ảnh dương train, 200 ảnh dương validation;
 - OSD `Class_0`: 150 hard negatives train (label rỗng), 200 ảnh giữ riêng làm look-alike test;
-- `epochs=1`, `imgsz=640`, `batch=8`, `lr0=1e-4`, `freeze=10`, `seed=42`;
+- `epochs=1`, `imgsz=640`, `batch=8`, `lr0=1e-4`, `freeze=10`, `seed=42`; lưu ý `optimizer=auto` của Ultralytics đã dùng LR thực tế 0.002 thay vì 1e-4;
 - sau train, kiểm tra mask mAP trên validation và tỷ lệ ảnh báo nhầm trên 200 look-alike chưa train.
 
 Lưu ý: pilot chưa có nhánh đối chứng SOS-only, nên **chưa được kết luận hard negatives cải thiện bao nhiêu điểm %**. Nếu `status=pilot_mask_ok`, bước tiếp theo mới là so sánh hai lần train giống hệt nhau: SOS-only so với SOS + hard negatives.
 
 Không dùng H1 trong notebook này. Nếu `status=pilot_mask_check_failed`, dừng và không kéo dài epoch.
+
+Kết quả HNP01 (1 epoch): `status=pilot_mask_ok` theo tiêu chí kỹ thuật, `Proto26` hoạt động, `val/seg_loss=17.9154` hữu hạn, mask mAP50 ≈ 0.000095, box mAP50 ≈ 0.0101. **Head ổn định nhưng model gần như chưa học được gì**, nên không dùng checkpoint HNP01 cho bản thảo. Trên 200 look-alike giữ riêng: 4/200 báo nhầm ở conf 0.10, 1/200 ở conf 0.25.
+
+### HNP02 — kiểm tra đường học tập 5 epoch
+
+```text
+https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/notebooks/colab_hardneg_pilot_e5.ipynb
+```
+
+Train lại từ official checkpoint trên cùng pilot data, `epochs=5`, `optimizer=AdamW`, `lr0=0.001`, `warmup_epochs=0.5`, `freeze=10`. Nếu mask/box mAP vẫn gần 0 sau 5 epoch thì dừng hướng official-COCO và xử lý phần nền tảng (dùng full dữ liệu dương hoặc chuyển một phần backbone/neck H1) trước khi làm thí nghiệm hard-negative có đối chứng.
 
 ## 9. Hình dữ liệu mẫu và kiến trúc
 

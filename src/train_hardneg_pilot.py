@@ -43,7 +43,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--lr0", type=float, default=1e-4)
     parser.add_argument("--lrf", type=float, default=0.1)
+    parser.add_argument("--optimizer", default="auto", help="Ultralytics optimizer; use AdamW to honor lr0")
     parser.add_argument("--freeze", type=int, default=10, help="Number of initial layers to freeze; 0 disables")
+    parser.add_argument("--warmup-epochs", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="0")
     parser.add_argument("--workers", type=int, default=2)
@@ -213,7 +215,8 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
     log(
         "Training configuration: "
         f"epochs={args.epochs}, imgsz={args.img_size}, batch={args.batch}, lr0={args.lr0}, "
-        f"lrf={args.lrf}, freeze={args.freeze}, seed={args.seed}, workers={args.workers}"
+        f"lrf={args.lrf}, optimizer={args.optimizer}, warmup_epochs={args.warmup_epochs}, "
+        f"freeze={args.freeze}, seed={args.seed}, workers={args.workers}"
     )
 
     model = YOLO(args.model)
@@ -244,11 +247,12 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
         batch=args.batch,
         lr0=args.lr0,
         lrf=args.lrf,
+        optimizer=args.optimizer,
         freeze=args.freeze if args.freeze > 0 else None,
         seed=args.seed,
         workers=args.workers,
         device=args.device,
-        warmup_epochs=0.0,
+        warmup_epochs=args.warmup_epochs,
         project=str(Path(args.run_project).expanduser().resolve()),
         name=args.experiment_id,
         exist_ok=True,
@@ -352,6 +356,16 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
         log("PASS: mask head remained trainable and validation mask metrics are non-zero.")
     else:
         log(f"CHECK FAILED: status={status}")
+    low_learning_signal_warning = None
+    if status == "pilot_mask_ok" and (
+        (mask_map50 is None or mask_map50 < 0.05)
+        or (box_map50 is None or box_map50 < 0.05)
+    ):
+        low_learning_signal_warning = (
+            "Technical head stability is OK, but mask mAP50 and/or box mAP50 is below 0.05. "
+            "This run has NOT learned useful oil-spill segmentation and must not be used for paper claims."
+        )
+        log("[WARN] " + low_learning_signal_warning)
 
     elapsed = time.perf_counter() - started
     validation_summary = {
@@ -364,6 +378,7 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
         "val_seg_loss_from_results_csv": val_seg_loss,
         "mask_metrics_nonzero": mask_nonzero,
         "val_seg_loss_finite": seg_loss_finite,
+        "low_learning_signal_warning": low_learning_signal_warning,
         "elapsed_sec": val_elapsed,
     }
     training_summary = {
@@ -372,6 +387,17 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
         "elapsed_sec": training_elapsed,
         "train_results_csv": "train_results.csv" if source_results.exists() else None,
         "last_results_row": training_row,
+        "requested_optimizer": args.optimizer,
+        "actual_optimizer": type(getattr(model.trainer, "optimizer", None)).__name__,
+        "optimizer_param_group_lrs_after_training": [
+            float(group.get("lr", 0.0))
+            for group in getattr(getattr(model.trainer, "optimizer", None), "param_groups", [])
+        ],
+        "final_logged_lr_pg0": find_result_value(training_row, "lr/pg0"),
+        "optimizer_note": (
+            "Ultralytics optimizer='auto' may override lr0. Check final_logged_lr_pg0; "
+            "use an explicit optimizer when a specific lr0 is required."
+        ),
     }
     metrics = {
         "experiment_id": args.experiment_id,
@@ -391,6 +417,8 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
             "batch": args.batch,
             "lr0": args.lr0,
             "lrf": args.lrf,
+            "optimizer": args.optimizer,
+            "warmup_epochs": args.warmup_epochs,
             "freeze": args.freeze,
             "seed": args.seed,
             "warmup_epochs": 0.0,
@@ -405,6 +433,7 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
         "lookalike_holdout": lookalike,
         "primary_lookalike_threshold": 0.25,
         "primary_lookalike_false_alarm_rate": primary_lookalike["false_alarm_rate"],
+        "low_learning_signal_warning": low_learning_signal_warning,
         "elapsed_sec": elapsed,
         "artifacts": {
             "best_checkpoint": str(saved_best),
@@ -431,6 +460,7 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
         "lookalike_false_alarm_rate_conf010": lookalike["image_false_alarm"][f"{0.10:.2f}"]["false_alarm_rate"],
         "lookalike_false_alarm_rate_conf025": primary_lookalike["false_alarm_rate"],
         "lookalike_false_alarm_rate_conf050": lookalike["image_false_alarm"][f"{0.50:.2f}"]["false_alarm_rate"],
+        "low_learning_signal_warning": low_learning_signal_warning,
         "fine_tuned_checkpoint": str(out_dir / "best.pt"),
         "fine_tuned_checkpoint_sha256": best_hash,
         "elapsed_sec": elapsed,
