@@ -41,6 +41,7 @@ notebooks/colab_hardneg_pilot_e5.ipynb # HNP02: kiểm tra đường học tập
 notebooks/colab_hardneg_controlled_pilot.ipynb # HNC: SOS-only so với SOS + negative
 notebooks/colab_H1_lookalike_1000.ipynb # H1 E01/E03 inference trên 1.000 look-alike
 notebooks/colab_hardneg_full_experiment.ipynb # HNF: đối chứng full Refined SOS
+notebooks/colab_hardneg_full_3seeds.ipynb # HNF-3seed: 2 nhánh × seed 42/43/44
 requirements.txt
 ```
 
@@ -216,6 +217,16 @@ Sau khi H1 xác nhận vấn đề, bước tiếp theo là lặp lại thí ngh
 - dùng chung 1.000 ảnh look-alike holdout giống HNC/H1, seed 42, 5 epoch, cùng cấu hình.
 
 Notebook train cả hai nhánh, tự bỏ qua nhánh đã hoàn tất nếu runtime bị ngắt, xuất mIoU/Dice, mAP, look-alike FPR, `comparison.json` và `statistical_analysis.json`. Ước tính 40–60 phút T4. Chưa dùng test 1.615 ảnh.
+
+### HNF-3seed — thí nghiệm chính với 3 seed (khuyến nghị cho bản thảo)
+
+```text
+https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/notebooks/colab_hardneg_full_3seeds.ipynb
+```
+
+Chạy 6 lần train: 2 nhánh × seed huấn luyện **42, 43, 44**. Dữ liệu, 1.374 ảnh negative train và 1.000 ảnh look-alike holdout được chuẩn bị **một lần**, cố định cho cả 6 lần; chỉ seed huấn luyện thay đổi. Notebook tự bỏ qua run đã hoàn tất, chạy bootstrap/McNemar cho từng seed và tổng hợp mean ± sample SD cùng delta treatment − control.
+
+Ước tính **2–2,5 giờ T4**. Nếu Colab ngắt, chạy lại notebook để tiếp tục các run còn thiếu. Đây là phiên bản nên dùng cho thí nghiệm chính; HNF một seed ở trên chỉ là bản rút gọn nếu không đủ thời gian.
 
 ## 9. Hình dữ liệu mẫu và kiến trúc
 
