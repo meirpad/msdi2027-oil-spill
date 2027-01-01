@@ -130,7 +130,7 @@ def evaluate_positive_validation(
     args,
     log,
 ) -> dict:
-    """Compute semantic binary-mask Dice/IoU on validation positives.
+    """Compute semantic binary-mask Dice/IoU on the validation split.
 
     Ultralytics reports instance mask mAP. To compare with the H1 E01/E03
     pipeline we also merge instance masks into one binary oil mask and compute
@@ -146,7 +146,7 @@ def evaluate_positive_validation(
         raise FileNotFoundError(f"No validation images found in {images_dir}")
 
     log(
-        f"Evaluating binary mask Dice/IoU on {len(image_paths)} validation positives at "
+        f"Evaluating binary mask Dice/IoU on {len(image_paths)} validation images at "
         f"confidence thresholds {list(BINARY_THRESHOLDS)}"
     )
     predictor = model.predict(
@@ -381,8 +381,10 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
         raise FileNotFoundError(f"Pilot manifest not found: {manifest_path}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     counts = manifest.get("counts", {})
-    if counts.get("train_positive", 0) <= 0 or counts.get("val_positive", 0) <= 0:
-        raise RuntimeError(f"Pilot manifest has no usable positive train/val data: {counts}")
+    train_base_count = counts.get("train_base", counts.get("train_positive", 0))
+    val_base_count = counts.get("val_base", counts.get("val_positive", 0))
+    if train_base_count <= 0 or val_base_count <= 0:
+        raise RuntimeError(f"Manifest has no usable base train/val data: {counts}")
     if counts.get("heldout_lookalike", 0) <= 0:
         raise RuntimeError(f"Pilot manifest has no held-out look-alike images: {counts}")
     if counts.get("train_hard_negative", 0) == 0:

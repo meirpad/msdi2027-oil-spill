@@ -40,6 +40,7 @@ notebooks/colab_hardneg_pilot.ipynb # notebook Colab pilot hard-negative 1 epoch
 notebooks/colab_hardneg_pilot_e5.ipynb # HNP02: kiểm tra đường học tập 5 epoch
 notebooks/colab_hardneg_controlled_pilot.ipynb # HNC: SOS-only so với SOS + negative
 notebooks/colab_H1_lookalike_1000.ipynb # H1 E01/E03 inference trên 1.000 look-alike
+notebooks/colab_hardneg_full_experiment.ipynb # HNF: đối chứng full Refined SOS
 requirements.txt
 ```
 
@@ -197,7 +198,24 @@ Phân tích cặp đầy đủ: `analysis/statistical_analysis.json` (bản trê
 https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/notebooks/colab_H1_lookalike_1000.ipynb
 ```
 
-Chạy suy luận H1 E03 (`conf=0.10`) và H1 E01 (`conf=0.25`) trên đúng 1.000 ảnh look-alike của HNC, không train. Kết quả sẽ cho biết mô hình pretrained trên dầu loang có báo nhầm look-alike hay không, và giúp đặt kết quả hard-negative của official YOLO vào đúng bối cảnh. Không so trực tiếp H1 với official như cùng một checkpoint.
+Chạy suy luận H1 E03 (`conf=0.10`) và H1 E01 (`conf=0.25`) trên đúng 1.000 ảnh look-alike của HNC, không train. Kết quả: **H1 E03 báo nhầm 730/1.000 = 73,0%**; **H1 E01 báo nhầm 624/1.000 = 62,4%**. Cùng tập ảnh, official SOS-only là 82,3% / 64,4%, official + negative là 4,3% / 2,2%. Như vậy vấn đề look-alike có thật ngay ở H1 pretrained trên dầu loang; hard-negative trên official giảm mạnh false alarm nhưng đây vẫn là hai checkpoint khởi đầu khác nhau, không phải so sánh nhân quả trực tiếp.
+
+Chi tiết: `07_Results/lookalike_baseline_H1_vs_official.json` trên Drive.
+
+### HNF — đối chứng full Refined SOS
+
+```text
+https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/notebooks/colab_hardneg_full_experiment.ipynb
+```
+
+Sau khi H1 xác nhận vấn đề, bước tiếp theo là lặp lại thí nghiệm đối chứng trên full dữ liệu:
+
+- Refined SOS train: **5.495** ảnh, gồm 5.268 ảnh có polygon và 227 ảnh label rỗng;
+- Refined SOS validation: **960** ảnh, gồm 912 ảnh có polygon và 48 ảnh label rỗng;
+- control có 0 negative; treatment thêm **1.374** ảnh OSD `Class_0` (giữ tỷ lệ 25% so với 5.495 ảnh positive như 150:600 ở pilot);
+- dùng chung 1.000 ảnh look-alike holdout giống HNC/H1, seed 42, 5 epoch, cùng cấu hình.
+
+Notebook train cả hai nhánh, tự bỏ qua nhánh đã hoàn tất nếu runtime bị ngắt, xuất mIoU/Dice, mAP, look-alike FPR, `comparison.json` và `statistical_analysis.json`. Ước tính 40–60 phút T4. Chưa dùng test 1.615 ảnh.
 
 ## 9. Hình dữ liệu mẫu và kiến trúc
 
@@ -211,7 +229,7 @@ Chạy suy luận H1 E03 (`conf=0.10`) và H1 E01 (`conf=0.25`) trên đúng 1.0
 - H1 weights: **AGPL-3.0**; dataset: **CC BY 4.0**. Nếu phát hành code/trọng số phái sinh, tuân thủ AGPL và ghi công.
 - Checkpoint official `yolo26s-seg.pt` thuộc Ultralytics (AGPL-3.0); Refined SOS là CC BY 4.0; OSD/CSIRO là CC BY-SA 4.0; DARTIS là CC BY 4.0. Ghi công đầy đủ khi dùng.
 - Pilot gán toàn bộ ảnh OSD `Class_0` là background, nên chỉ đo **image-level false alarm**, không có pixel-level ground truth cho look-alike. OSD `Class_0` gồm cả clean sea và look-alikes, không phải toàn bộ đều khó.
-- `Class_1` (có dầu) của OSD không được dùng làm negative. Tập look-alike giữ riêng (200 ảnh ở HNP01/HNP02; 1.000 ảnh ở HNC) không xuất hiện trong train.
+- `Class_1` (có dầu) của OSD không được dùng làm negative. Tập look-alike giữ riêng (200 ảnh ở HNP01/HNP02; 1.000 ảnh ở HNC/HNF/H1-eval) không xuất hiện trong train.
 - Chưa chọn giấy phép cho repo này; để **private** cho đến khi nhóm quyết định. Trong buổi test có thể public tạm thời vì repo chỉ chứa code.
 - Không đưa dataset, checkpoint, token, API key lên GitHub.
 

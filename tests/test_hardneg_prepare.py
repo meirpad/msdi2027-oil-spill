@@ -1,9 +1,11 @@
 import shutil
 import unittest
 from pathlib import Path
+import random
 
 from src.prepare_hardneg_pilot import (
     copy_negative,
+    ensure_positive_pairs,
     find_dartis_no_oil_dirs,
     find_osd_class0_dirs,
     label_is_positive,
@@ -86,6 +88,31 @@ class HardNegativePrepareTest(unittest.TestCase):
         self.assertEqual(len(train_b), 5)
         self.assertEqual(holdout_a, holdout_b)
         self.assertTrue(set(train_b).isdisjoint(set(holdout_b)))
+
+    def test_include_empty_labels_keeps_background_images(self):
+        root = self.root / "dataset"
+        (root / "train" / "images").mkdir(parents=True)
+        (root / "train" / "labels").mkdir(parents=True)
+        for name in ("with_oil.png", "background.png"):
+            (root / "train" / "images" / name).write_bytes(b"")
+        (root / "train" / "labels" / "with_oil.txt").write_text(
+            "0 0.2 0.2 0.8 0.2 0.8 0.8 0.2 0.8\n", encoding="utf-8"
+        )
+        (root / "train" / "labels" / "background.txt").write_text("", encoding="utf-8")
+
+        pairs, stats = ensure_positive_pairs(
+            root, "train", count=2, rng=random.Random(42), log=lambda message: None, include_empty=True
+        )
+        self.assertEqual(len(pairs), 2)
+        self.assertEqual(stats["selected_with_polygon"], 1)
+        self.assertEqual(stats["selected_empty_label"], 1)
+
+        positives_only, positive_stats = ensure_positive_pairs(
+            root, "train", count=1, rng=random.Random(42), log=lambda message: None, include_empty=False
+        )
+        self.assertEqual(len(positives_only), 1)
+        self.assertEqual(positive_stats["selected_with_polygon"], 1)
+        self.assertEqual(positive_stats["selected_empty_label"], 0)
 
 
 if __name__ == "__main__":

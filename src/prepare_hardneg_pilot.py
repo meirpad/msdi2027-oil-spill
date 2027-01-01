@@ -47,6 +47,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--n-val-pos", type=int, default=200)
     parser.add_argument("--n-train-neg", type=int, default=150)
     parser.add_argument("--n-test-neg", type=int, default=200)
+    parser.add_argument(
+        "--include-empty-labels",
+        action="store_true",
+        help="Include Refined SOS images whose label files are empty as background instead of dropping them",
+    )
     parser.add_argument("--overwrite", action="store_true", help="Rebuild generated files in out-dir")
     return parser.parse_args()
 
@@ -159,21 +164,56 @@ def collect_negative_images(source: str, negative_dir: str | None, log) -> tuple
     return images, root_label
 
 
-def ensure_positive_pairs(dataset_root: Path, split: str, count: int, rng: random.Random, log) -> list[tuple[Path, Path]]:
+def ensure_positive_pairs(
+    dataset_root: Path,
+    split: str,
+    count: int,
+    rng: random.Random,
+    log,
+    include_empty: bool = False,
+) -> tuple[list[tuple[Path, Path]], dict]:
     images_dir = dataset_root / split / "images"
     labels_dir = dataset_root / split / "labels"
     if not images_dir.is_dir() or not labels_dir.is_dir():
         raise FileNotFoundError(f"Missing Refined SOS split: {images_dir} / {labels_dir}")
     pairs: list[tuple[Path, Path]] = []
-    for image in list_images(images_dir):
+    image_paths = list_images(images_dir)
+    missing_labels = 0
+    empty_labels = 0
+    positive_labels = 0
+    for image in image_paths:
         label = labels_dir / f"{image.stem}.txt"
-        if label_is_positive(label):
+        if not label.exists():
+            missing_labels += 1
+            continue
+        has_polygon = label_is_positive(label)
+        if has_polygon:
+            positive_labels += 1
+        else:
+            empty_labels += 1
+        if has_polygon or include_empty:
             pairs.append((image, label))
-    log(f"Refined SOS {split}: {len(pairs)} images with at least one class-0 polygon")
+    log(
+        f"Refined SOS {split}: images={len(image_paths)}, missing_labels={missing_labels}, "
+        f"with_polygon={positive_labels}, empty_label={empty_labels}, "
+        f"include_empty_labels={include_empty}, eligible={len(pairs)}"
+    )
     if len(pairs) < count:
-        raise RuntimeError(f"Requested {count} {split} positives but only {len(pairs)} are available")
+        raise RuntimeError(f"Requested {count} {split} base images but only {len(pairs)} are eligible")
     rng.shuffle(pairs)
-    return pairs[:count]
+    selected = pairs[:count]
+    selected_positive = sum(1 for _, label in selected if label_is_positive(label))
+    stats = {
+        "images": len(image_paths),
+        "missing_labels": missing_labels,
+        "labels_with_polygon": positive_labels,
+        "empty_labels": empty_labels,
+        "selected": len(selected),
+        "selected_with_polygon": selected_positive,
+        "selected_empty_label": len(selected) - selected_positive,
+        "include_empty_labels": include_empty,
+    }
+    return selected, stats
 
 
 def select_negative_splits(
@@ -288,9 +328,10 @@ def main() -> int:
     log(f"Output pilot: {out_dir}")
     log(
         "Requested: "
-        f"{args.n_train_pos} train positives, {args.n_val_pos} val positives, "
+        f"{args.n_train_pos} train base images, {args.n_val_pos} val base images, "
         f"{args.n_train_neg} train negatives, {args.n_test_neg} held-out look-alike images"
     )
+    log(f"Include Refined SOS empty labels as background: {args.include_empty_labels}")
 
     config_path = Path(args.config)
     if not config_path.exists():
@@ -304,8 +345,22 @@ def main() -> int:
         raise FileNotFoundError(dataset_root)
 
     positives_rng = random.Random(args.seed)
-    train_positive_pairs = ensure_positive_pairs(dataset_root, "train", args.n_train_pos, positives_rng, log)
-    val_positive_pairs = ensure_positive_pairs(dataset_root, "val", args.n_val_pos, positives_rng, log)
+    train_positive_pairs, train_base_stats = ensure_positive_pairs(
+        dataset_root,
+        "train",
+        args.n_train_pos,
+        positives_rng,
+        log,
+        include_empty=args.include_empty_labels,
+    )
+    val_positive_pairs, val_base_stats = ensure_positive_pairs(
+        dataset_root,
+        "val",
+        args.n_val_pos,
+        positives_rng,
+        log,
+        include_empty=args.include_empty_labels,
+    )
 
     negative_images, negative_root_label = collect_negative_images(args.negative_source, args.negative_dir, log)
     try:
@@ -320,11 +375,21 @@ def main() -> int:
             f"{exc} from {negative_root_label}"
         ) from exc
 
+    train_split_key = "train_base" if args.include_empty_labels else "train_positive"
+    val_split_key = "val_base" if args.include_empty_labels else "val_positive"
     manifest = {
         "schema_version": 1,
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "seed": args.seed,
-        "experiment_role": "small pilot for mask-head stability; not the final hard-negative experiment",
+        "experiment_role": (
+            "training/evaluation dataset for the official-YOLO hard-negative experiment"
+        ),
+        "include_empty_base_labels": args.include_empty_labels,
+        "base_label_policy": (
+            "include empty Refined SOS label files as background"
+            if args.include_empty_labels
+            else "only images with at least one class-0 polygon"
+        ),
         "positive_source": {
             "name": "Refined SOS YOLO-seg (berkimren/sar-oil-spill-refined-yoloseg)",
             "dataset_root": str(dataset_root),
@@ -345,30 +410,35 @@ def main() -> int:
             "heldout_lookalike": [str(p) for p in heldout_negatives],
         },
         "counts": {
-            "train_positive": len(train_positive_pairs),
+            "train_base": len(train_positive_pairs),
+            "train_positive": train_base_stats["selected_with_polygon"],
+            "train_empty_label": train_base_stats["selected_empty_label"],
             "train_hard_negative": len(train_negatives),
-            "val_positive": len(val_positive_pairs),
+            "val_base": len(val_positive_pairs),
+            "val_positive": val_base_stats["selected_with_polygon"],
+            "val_empty_label": val_base_stats["selected_empty_label"],
             "heldout_lookalike": len(heldout_negatives),
             "train_total": len(train_positive_pairs) + len(train_negatives),
         },
+        "base_stats": {"train": train_base_stats, "val": val_base_stats},
         "train_negative_fraction": (
             len(train_negatives) / (len(train_positive_pairs) + len(train_negatives))
         ),
         "splits": {
-            "train_positive": [],
+            train_split_key: [],
             "train_hard_negative": [],
-            "val_positive": [],
+            val_split_key: [],
             "heldout_lookalike": [],
         },
     }
 
-    log(f"Copying {len(train_positive_pairs)} train positives")
+    log(f"Copying {len(train_positive_pairs)} train base images (empty labels stay empty when enabled)")
     for index, (image, label) in enumerate(train_positive_pairs, start=1):
-        manifest["splits"]["train_positive"].append(
+        manifest["splits"][train_split_key].append(
             copy_positive_pair(image, label, index, "train", out_dir, log)
         )
         if index % 100 == 0:
-            log(f"  copied train positives {index}/{len(train_positive_pairs)}")
+            log(f"  copied train base images {index}/{len(train_positive_pairs)}")
 
     log(f"Copying {len(train_negatives)} train hard negatives (empty labels)")
     for index, image in enumerate(train_negatives, start=1):
@@ -376,9 +446,9 @@ def main() -> int:
             copy_negative(image, index, args.negative_source, "train", out_dir)
         )
 
-    log(f"Copying {len(val_positive_pairs)} validation positives")
+    log(f"Copying {len(val_positive_pairs)} validation base images")
     for index, (image, label) in enumerate(val_positive_pairs, start=1):
-        manifest["splits"]["val_positive"].append(
+        manifest["splits"][val_split_key].append(
             copy_positive_pair(image, label, index, "val", out_dir, log)
         )
 
@@ -444,13 +514,13 @@ def main() -> int:
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     log(f"Verification: {verification}")
     if verification != expected:
-        raise RuntimeError(f"Pilot verification failed. Expected {expected}, got {verification}")
+        raise RuntimeError(f"Dataset verification failed. Expected {expected}, got {verification}")
 
-    log("Pilot dataset is ready.")
+    log("Training/evaluation dataset is ready.")
     log(
         "Counts: "
-        f"train={len(train_images)} ({len(train_positive_pairs)} positive + {len(train_negatives)} negative), "
-        f"val={len(val_images)} positive, look-alike holdout={len(heldout_images)}"
+        f"train={len(train_images)} base images + {len(train_negatives)} OSD negatives, "
+        f"val={len(val_images)} base images, look-alike holdout={len(heldout_images)}"
     )
     log(f"data.yaml={data_yaml}")
     log(f"manifest={manifest_path}")

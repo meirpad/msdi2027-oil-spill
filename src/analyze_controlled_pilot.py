@@ -158,10 +158,20 @@ def main() -> int:
     def source_names(manifest: dict, key: str) -> list[str]:
         return [entry["source_image"] for entry in manifest["splits"][key]]
 
+    control_key_map = {
+        "train_positive": "train_base" if "train_base" in control_manifest["splits"] else "train_positive",
+        "val_positive": "val_base" if "val_base" in control_manifest["splits"] else "val_positive",
+        "heldout_lookalike": "heldout_lookalike",
+    }
+    treatment_key_map = {
+        "train_positive": "train_base" if "train_base" in treatment_manifest["splits"] else "train_positive",
+        "val_positive": "val_base" if "val_base" in treatment_manifest["splits"] else "val_positive",
+        "heldout_lookalike": "heldout_lookalike",
+    }
     matched = {}
     for key in ("train_positive", "val_positive", "heldout_lookalike"):
-        control_names = source_names(control_manifest, key)
-        treatment_names = source_names(treatment_manifest, key)
+        control_names = source_names(control_manifest, control_key_map[key])
+        treatment_names = source_names(treatment_manifest, treatment_key_map[key])
         if control_names != treatment_names:
             raise RuntimeError(f"{key} differs between control and treatment")
         matched[key] = len(control_names)
@@ -189,7 +199,9 @@ def main() -> int:
         "treatment_experiment": treatment_metrics["experiment_id"],
         "control_counts": control_metrics["pilot_counts"],
         "treatment_counts": treatment_metrics["pilot_counts"],
-        "validation_counts": control_metrics["pilot_counts"]["val_positive"],
+        "validation_counts": control_metrics["pilot_counts"].get(
+            "val_base", control_metrics["pilot_counts"].get("val_positive")
+        ),
         "heldout_lookalike_counts": control_metrics["pilot_counts"]["heldout_lookalike"],
         "matched_dataset_checks": matched,
         "bootstrap_resamples": args.bootstrap,
