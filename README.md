@@ -221,7 +221,7 @@ Sau khi H1 xác nhận vấn đề, bước tiếp theo là lặp lại thí ngh
 - control có 0 negative; treatment thêm **1.374** ảnh OSD `Class_0` (giữ tỷ lệ 25% so với 5.495 ảnh positive như 150:600 ở pilot);
 - dùng chung 1.000 ảnh look-alike holdout giống HNC/H1, seed 42, 5 epoch, cùng cấu hình.
 
-Notebook train cả hai nhánh, tự bỏ qua nhánh đã hoàn tất nếu runtime bị ngắt, xuất mIoU/Dice, mAP, look-alike FPR, `comparison.json` và `statistical_analysis.json`. Ước tính 40–60 phút T4. Chưa dùng test 1.615 ảnh.
+Notebook train cả hai nhánh, tự bỏ qua nhánh đã hoàn tất nếu runtime bị ngắt, xuất mIoU/Dice, mAP, look-alike FPR, `comparison.json` và `statistical_analysis.json`. Ước tính 40–60 phút T4.
 
 ### HNF-3seed — thí nghiệm chính với 3 seed (khuyến nghị cho bản thảo)
 
@@ -243,6 +243,8 @@ https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/no
 
 Sau khi đã chốt checkpoint và ngưỡng conf 0,10 trên validation, notebook đánh giá 6 checkpoint (`control/treatment × seed 42/43/44`) trên full test 1.615 ảnh, xuất mIoU/Dice nhị phân, mask mAP, image-level precision/recall/F1, rồi tổng hợp mean ± SD qua 3 seed. Không dùng test để chọn lại ngưỡng/checkpoint. Ước tính 10–20 phút T4.
 
+Kết quả test: mIoU **0,6898 → 0,6903**, Dice **0,7925 → 0,7928**, mask mAP@50 **0,4883 → 0,4777**, image F1 **0,9950 → 0,9934** (control → treatment, mean trên 3 seed). Tức là không mất mát mIoU/Dice đáng kể, mask mAP giảm khoảng 1,06 điểm %, F1 giảm 0,16 điểm %.
+
 ### Kiểm tra look-alike ngoài OSD: DARTIS no_oil
 
 ```text
@@ -250,6 +252,8 @@ https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/no
 ```
 
 Tải 2.290 ảnh DARTIS `no_oil` (`nw`/`nc`, PANGAEA DOI 10.1594/PANGAEA.980773) và đo false alarm của 6 checkpoint official tại conf 0,10, kèm H1 E03 làm reference. Đây là bộ look-alike ngoài domain, không dùng để train/chọn ngưỡng. Ước tính 10–20 phút T4. Không bắt buộc cho bản nháp nhưng tăng độ thuyết phục về generalization.
+
+Kết quả DARTIS: control **81,79% ± 5,98**, treatment **60,03% ± 10,51**, H1 E03 reference **81,40%**. Treatment giảm trung bình **21,76 điểm %** và cả 3 seed đều giảm, nhưng FPR tuyệt đối vẫn cao và mức giảm nhỏ hơn nhiều so với OSD. Đây là generalization **một phần**; phải ghi rõ giới hạn, không tuyên bố đã giải quyết look-alike nói chung.
 
 ## 9. Hình dữ liệu mẫu và kiến trúc
 
