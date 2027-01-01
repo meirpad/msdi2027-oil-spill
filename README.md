@@ -228,6 +228,8 @@ Chạy 6 lần train: 2 nhánh × seed huấn luyện **42, 43, 44**. Dữ liệ
 
 Ước tính **2–2,5 giờ T4**. Nếu Colab ngắt, chạy lại notebook để tiếp tục các run còn thiếu. Đây là phiên bản nên dùng cho thí nghiệm chính; HNF một seed ở trên chỉ là bản rút gọn nếu không đủ thời gian.
 
+Nếu phiên T4 chỉ còn **1,5 giờ**, đặt `SEEDS_THIS_SESSION = [42]` trong notebook (mặc định hiện tại) để chắc chắn hoàn tất một cặp control + treatment; mỗi seed chạy trọn cặp trước khi sang seed kế. Khi còn thời gian hoặc ở phiên sau, đổi thành `[43]` rồi `[44]`; các nhánh đã xong sẽ tự được bỏ qua. Chỉ chạy aggregate khi đủ cả 3 seed. Không giảm epoch/batch hoặc đổi seed giữa chừng để cho kịp giờ.
+
 ## 9. Hình dữ liệu mẫu và kiến trúc
 
 - Notebook CPU: `notebooks/colab_data_samples.ipynb` tạo lưới 6 tile SAR + ground-truth overlay và biểu đồ phân bố diện tích.
