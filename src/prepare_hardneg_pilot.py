@@ -176,6 +176,30 @@ def ensure_positive_pairs(dataset_root: Path, split: str, count: int, rng: rando
     return pairs[:count]
 
 
+def select_negative_splits(
+    negative_images: list[Path],
+    n_train_neg: int,
+    n_test_neg: int,
+    seed: int,
+) -> tuple[list[Path], list[Path]]:
+    """Reserve the held-out look-alike set first so it is identical across arms.
+
+    The training-negative count may be zero (SOS-only control). The held-out
+    selection depends only on the shuffled pool, the seed, and n_test_neg, not
+    on how many negatives are used for training.
+    """
+    shuffled = list(negative_images)
+    random.Random(seed).shuffle(shuffled)
+    if len(shuffled) < n_train_neg + n_test_neg:
+        raise RuntimeError(
+            f"Requested {n_train_neg} training negatives and {n_test_neg} held-out "
+            f"look-alike images, but only {len(shuffled)} are available"
+        )
+    heldout_negatives = shuffled[:n_test_neg]
+    train_negatives = shuffled[n_test_neg : n_test_neg + n_train_neg]
+    return train_negatives, heldout_negatives
+
+
 def prepare_output_dir(out_dir: Path, overwrite: bool) -> None:
     generated = [out_dir / "images", out_dir / "labels", out_dir / "lookalike_test", out_dir / "data.yaml", out_dir / "manifest.json"]
     if any(path.exists() for path in generated):
@@ -284,15 +308,17 @@ def main() -> int:
     val_positive_pairs = ensure_positive_pairs(dataset_root, "val", args.n_val_pos, positives_rng, log)
 
     negative_images, negative_root_label = collect_negative_images(args.negative_source, args.negative_dir, log)
-    negatives_rng = random.Random(args.seed + 1)
-    negatives_rng.shuffle(negative_images)
-    if len(negative_images) < total_neg:
-        raise RuntimeError(
-            f"Requested {total_neg} hard negatives but only {len(negative_images)} are available "
-            f"from {negative_root_label}"
+    try:
+        train_negatives, heldout_negatives = select_negative_splits(
+            negative_images,
+            args.n_train_neg,
+            args.n_test_neg,
+            args.seed + 1,
         )
-    train_negatives = negative_images[: args.n_train_neg]
-    heldout_negatives = negative_images[args.n_train_neg : args.n_train_neg + args.n_test_neg]
+    except RuntimeError as exc:
+        raise RuntimeError(
+            f"{exc} from {negative_root_label}"
+        ) from exc
 
     manifest = {
         "schema_version": 1,
@@ -311,6 +337,10 @@ def main() -> int:
             "root": negative_root_label,
             "label_policy": "all negative images have empty YOLO label files (all background)",
             "class1_or_oil_images_used": False,
+            "sampling_order": (
+                "shuffle with seed; reserve held-out look-alike first, then take training negatives; "
+                "held-out list is identical for control and treatment arms when seed and n_test_neg match"
+            ),
             "train_negatives": [str(p) for p in train_negatives],
             "heldout_lookalike": [str(p) for p in heldout_negatives],
         },

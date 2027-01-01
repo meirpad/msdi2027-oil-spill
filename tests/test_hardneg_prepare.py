@@ -7,6 +7,7 @@ from src.prepare_hardneg_pilot import (
     find_dartis_no_oil_dirs,
     find_osd_class0_dirs,
     label_is_positive,
+    select_negative_splits,
 )
 
 TEST_TMP_ROOT = Path(__file__).resolve().parent.parent / ".tmp" / "test_hardneg"
@@ -76,6 +77,15 @@ class HardNegativePrepareTest(unittest.TestCase):
         self.assertEqual(holdout_entry["label"], "lookalike_test/labels/neg_kaggle_holdout_00001.txt")
         self.assertEqual((out_dir / train_entry["label"]).read_text(encoding="utf-8"), "")
         self.assertEqual((out_dir / holdout_entry["label"]).read_text(encoding="utf-8"), "")
+
+    def test_holdout_is_identical_for_control_and_treatment(self):
+        images = [Path(f"image_{index:03d}.jpg") for index in range(20)]
+        train_a, holdout_a = select_negative_splits(images, n_train_neg=0, n_test_neg=8, seed=43)
+        train_b, holdout_b = select_negative_splits(images, n_train_neg=5, n_test_neg=8, seed=43)
+        self.assertEqual(train_a, [])
+        self.assertEqual(len(train_b), 5)
+        self.assertEqual(holdout_a, holdout_b)
+        self.assertTrue(set(train_b).isdisjoint(set(holdout_b)))
 
 
 if __name__ == "__main__":

@@ -36,6 +36,7 @@ notebooks/colab_TTA_imgsz_H1.ipynb # notebook Colab cho E04 (imgsz × TTA)
 notebooks/colab_data_samples.ipynb # notebook Colab cho hình dữ liệu mẫu (CPU)
 notebooks/colab_hardneg_pilot.ipynb # notebook Colab pilot hard-negative 1 epoch
 notebooks/colab_hardneg_pilot_e5.ipynb # HNP02: kiểm tra đường học tập 5 epoch
+notebooks/colab_hardneg_controlled_pilot.ipynb # HNC: SOS-only so với SOS + negative
 requirements.txt
 ```
 
@@ -158,6 +159,18 @@ https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/no
 
 Train lại từ official checkpoint trên cùng pilot data, `epochs=5`, `optimizer=AdamW`, `lr0=0.001`, `warmup_epochs=0.5`, `freeze=10`. Nếu mask/box mAP vẫn gần 0 sau 5 epoch thì dừng hướng official-COCO và xử lý phần nền tảng (dùng full dữ liệu dương hoặc chuyển một phần backbone/neck H1) trước khi làm thí nghiệm hard-negative có đối chứng.
 
+Kết quả HNP02: mask mAP50 = 0,3259, mask mAP50–95 = 0,1058, box mAP50 = 0,3933, `val/seg_loss` giảm còn 2,8655; mAP tăng đơn điệu qua các epoch. Trên 200 look-alike cũ: FP 3/200 ở conf 0.10, 1/200 ở 0.25, 0/200 ở 0.50. Đây là **tín hiệu học tập dương**, nhưng HNP02 chưa có nhánh SOS-only nên không đo được tác dụng của negative.
+
+### HNC — so sánh đối chứng SOS-only vs SOS + negative
+
+```text
+https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/notebooks/colab_hardneg_controlled_pilot.ipynb
+```
+
+Notebook tạo hai dataset khớp nhau: 600 dương train, 200 dương validation và **cùng 1.000 look-alike holdout**; nhánh control có 0 negative train, nhánh treatment có 150 OSD `Class_0`. Cả hai bắt đầu từ `yolo26s-seg.pt`, cùng 5 epoch, AdamW, `lr0=0.001`, warmup 0.5, freeze 10, seed 42. Notebook kiểm tra danh sách positive/validation/holdout giống hệt nhau trước khi train và lưu `comparison.json`.
+
+Đây vẫn là pilot một seed, 600 ảnh dương; chưa phải thí nghiệm cuối trên toàn bộ dữ liệu.
+
 ## 9. Hình dữ liệu mẫu và kiến trúc
 
 - Notebook CPU: `notebooks/colab_data_samples.ipynb` tạo lưới 6 tile SAR + ground-truth overlay và biểu đồ phân bố diện tích.
@@ -170,7 +183,7 @@ Train lại từ official checkpoint trên cùng pilot data, `epochs=5`, `optimi
 - H1 weights: **AGPL-3.0**; dataset: **CC BY 4.0**. Nếu phát hành code/trọng số phái sinh, tuân thủ AGPL và ghi công.
 - Checkpoint official `yolo26s-seg.pt` thuộc Ultralytics (AGPL-3.0); Refined SOS là CC BY 4.0; OSD/CSIRO là CC BY-SA 4.0; DARTIS là CC BY 4.0. Ghi công đầy đủ khi dùng.
 - Pilot gán toàn bộ ảnh OSD `Class_0` là background, nên chỉ đo **image-level false alarm**, không có pixel-level ground truth cho look-alike. OSD `Class_0` gồm cả clean sea và look-alikes, không phải toàn bộ đều khó.
-- `Class_1` (có dầu) của OSD không được dùng làm negative. Tập 200 ảnh look-alike giữ riêng không xuất hiện trong train.
+- `Class_1` (có dầu) của OSD không được dùng làm negative. Tập look-alike giữ riêng (200 ảnh ở HNP01/HNP02; 1.000 ảnh ở HNC) không xuất hiện trong train.
 - Chưa chọn giấy phép cho repo này; để **private** cho đến khi nhóm quyết định. Trong buổi test có thể public tạm thời vì repo chỉ chứa code.
 - Không đưa dataset, checkpoint, token, API key lên GitHub.
 

@@ -203,10 +203,10 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
     counts = manifest.get("counts", {})
     if counts.get("train_positive", 0) <= 0 or counts.get("val_positive", 0) <= 0:
         raise RuntimeError(f"Pilot manifest has no usable positive train/val data: {counts}")
-    if counts.get("train_hard_negative", 0) <= 0:
-        raise RuntimeError(f"Pilot manifest has no training hard negatives: {counts}")
     if counts.get("heldout_lookalike", 0) <= 0:
         raise RuntimeError(f"Pilot manifest has no held-out look-alike images: {counts}")
+    if counts.get("train_hard_negative", 0) == 0:
+        log("Control arm: zero training negatives; training uses Refined SOS positives only.")
 
     log(f"Pilot data: {json.dumps(counts, ensure_ascii=False)}")
     log(f"Pilot manifest: {manifest_path}")
@@ -442,8 +442,8 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
             "lookalike_per_image_csv": str(out_dir / "lookalike_per_image.csv"),
         },
         "interpretation": {
-            "purpose": "Pilot only: verify that the official YOLO-seg mask head trains stably with SOS positives plus all-background hard negatives.",
-            "not_the_final_method": "This pilot has no SOS-only control run and uses COCO pretraining, so it cannot by itself isolate the effect of hard negatives or support a before/after paper claim.",
+            "purpose": "One arm of the official YOLO-seg pilot: SOS positives with or without all-background look-alike negatives, using otherwise identical settings.",
+            "not_the_final_method": "This artifact alone cannot isolate the effect of hard negatives. Use matched SOS-only and SOS-plus-negative runs with identical positives, validation, look-alike holdout and training configuration.",
             "caution": "A non-zero mask mAP validates the pipeline, not that look-alike false positives have been solved.",
         },
     }
