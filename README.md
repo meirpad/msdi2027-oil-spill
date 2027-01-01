@@ -159,7 +159,7 @@ https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/no
 
 Train lại từ official checkpoint trên cùng pilot data, `epochs=5`, `optimizer=AdamW`, `lr0=0.001`, `warmup_epochs=0.5`, `freeze=10`. Nếu mask/box mAP vẫn gần 0 sau 5 epoch thì dừng hướng official-COCO và xử lý phần nền tảng (dùng full dữ liệu dương hoặc chuyển một phần backbone/neck H1) trước khi làm thí nghiệm hard-negative có đối chứng.
 
-Kết quả HNP02: mask mAP50 = 0,3259, mask mAP50–95 = 0,1058, box mAP50 = 0,3933, `val/seg_loss` giảm còn 2,8655; mAP tăng đơn điệu qua các epoch. Trên 200 look-alike cũ: FP 3/200 ở conf 0.10, 1/200 ở 0.25, 0/200 ở 0.50. Đây là **tín hiệu học tập dương**, nhưng HNP02 chưa có nhánh SOS-only nên không đo được tác dụng của negative.
+Kết quả HNP02: mask mAP50 = 0,3259, mask mAP50–95 = 0,1058, box mAP50 = 0,3933, `val/seg_loss` giảm còn 2,8655; mAP tăng rõ rệt qua các epoch (0,126 → 0,250 → 0,310 → 0,296 → 0,326). Trên 200 look-alike cũ: FP 3/200 ở conf 0.10, 1/200 ở 0.25, 0/200 ở 0.50. Đây là **tín hiệu học tập dương**, nhưng HNP02 chưa có nhánh SOS-only nên không đo được tác dụng của negative.
 
 ### HNC — so sánh đối chứng SOS-only vs SOS + negative
 
@@ -168,6 +168,8 @@ https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/no
 ```
 
 Notebook tạo hai dataset khớp nhau: 600 dương train, 200 dương validation và **cùng 1.000 look-alike holdout**; nhánh control có 0 negative train, nhánh treatment có 150 OSD `Class_0`. Cả hai bắt đầu từ `yolo26s-seg.pt`, cùng 5 epoch, AdamW, `lr0=0.001`, warmup 0.5, freeze 10, seed 42. Notebook kiểm tra danh sách positive/validation/holdout giống hệt nhau trước khi train và lưu `comparison.json`.
+
+Notebook báo cáo **mask/box mAP** (metric instance của Ultralytics) và **mIoU/Dice nhị phân** tự tính sau khi gộp instance mask ở conf 0,10/0,25/0,50, cùng cách đo với E01/E03. Hai họ metric bổ sung cho nhau, không thay thế nhau; HNC dùng validation 200 ảnh nên không so trực tiếp số mIoU với E03 test 1.615 ảnh.
 
 Đây vẫn là pilot một seed, 600 ảnh dương; chưa phải thí nghiệm cuối trên toàn bộ dữ liệu.
 

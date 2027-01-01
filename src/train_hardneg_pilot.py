@@ -1,10 +1,17 @@
-"""One-epoch hard-negative pilot with the official Ultralytics YOLO-seg model.
+"""Train and evaluate one arm of the official-YOLO hard-negative pilot.
 
 The starting checkpoint is the public COCO-pretrained ``yolo26s-seg.pt``. This
 script intentionally does not load H1 or apply any legacy Proto shim: the point
-of the pilot is to verify that the standard, trainable mask head learns and that
-its validation mask metrics stay non-degenerate after one epoch on Refined SOS
-positives plus all-background hard negatives.
+of the pilot is to verify that the standard, trainable mask head learns. It may
+be run with Refined SOS positives only (control) or with all-background
+look-alike negatives (treatment).
+
+Two metric families are reported:
+
+* Ultralytics mask/box mAP, precision and recall (instance segmentation);
+* custom semantic binary-mask Dice/IoU after merging instance masks at fixed
+  confidence operating points (comparable in definition to the H1 E01/E03
+  evaluation, though not necessarily on the same split).
 """
 
 from __future__ import annotations
@@ -22,10 +29,18 @@ from pathlib import Path
 import numpy as np
 from ultralytics import YOLO
 
+from metrics import (
+    binary_metrics,
+    detection_metrics,
+    instances_to_mask,
+    metrics_from_counts,
+    read_label_mask,
+)
 from smoke_eval import format_duration, git_commit, numeric_dict, sha256_file
 
 LOOKALIKE_CONF_MIN = 0.05
 LOOKALIKE_THRESHOLDS = (0.10, 0.25, 0.50)
+BINARY_THRESHOLDS = (0.10, 0.25, 0.50)
 
 
 def parse_args() -> argparse.Namespace:
@@ -108,6 +123,170 @@ def find_result_value(row: dict[str, str] | None, column: str) -> float | None:
     return None
 
 
+def evaluate_positive_validation(
+    model: YOLO,
+    pilot_dir: Path,
+    out_dir: Path,
+    args,
+    log,
+) -> dict:
+    """Compute semantic binary-mask Dice/IoU on validation positives.
+
+    Ultralytics reports instance mask mAP. To compare with the H1 E01/E03
+    pipeline we also merge instance masks into one binary oil mask and compute
+    mean-image/pooled Dice and IoU at fixed confidence operating points.
+    """
+    images_dir = pilot_dir / "images" / "val"
+    labels_dir = pilot_dir / "labels" / "val"
+    image_paths = sorted(
+        p for p in images_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
+    )
+    if not image_paths:
+        raise FileNotFoundError(f"No validation images found in {images_dir}")
+
+    log(
+        f"Evaluating binary mask Dice/IoU on {len(image_paths)} validation positives at "
+        f"confidence thresholds {list(BINARY_THRESHOLDS)}"
+    )
+    predictor = model.predict(
+        source=str(images_dir),
+        stream=True,
+        imgsz=args.img_size,
+        conf=min(BINARY_THRESHOLDS),
+        iou=args.iou_nms,
+        retina_masks=True,
+        save=False,
+        verbose=False,
+    )
+
+    accumulators = {
+        threshold: {
+            "dice": [],
+            "iou": [],
+            "tp_px": 0,
+            "fp_px": 0,
+            "fn_px": 0,
+            "det_tp": 0,
+            "det_fp": 0,
+            "det_fn": 0,
+        }
+        for threshold in BINARY_THRESHOLDS
+    }
+    rows: list[dict] = []
+
+    for index, result in enumerate(predictor, start=1):
+        image_path = Path(result.path)
+        label_path = labels_dir / f"{image_path.stem}.txt"
+        height, width = result.orig_shape
+        gt_mask = read_label_mask(label_path, height, width, class_id=0)
+
+        if result.masks is not None and result.boxes is not None and len(result.boxes) > 0:
+            confidences = result.boxes.conf.detach().cpu().numpy().astype(float)
+            mask_data = result.masks.data.detach().cpu().numpy()
+            count = min(len(confidences), len(mask_data))
+            confidences = confidences[:count]
+            mask_data = mask_data[:count]
+        else:
+            confidences = np.zeros((0,), dtype=float)
+            mask_data = None
+
+        for threshold in BINARY_THRESHOLDS:
+            if confidences.size and mask_data is not None:
+                selected = mask_data[confidences >= threshold]
+            else:
+                selected = None
+            pred_mask = instances_to_mask(
+                selected if selected is not None and len(selected) else None,
+                height,
+                width,
+                threshold=0.5,
+            )
+            metrics = binary_metrics(pred_mask, gt_mask)
+            accumulator = accumulators[threshold]
+            accumulator["dice"].append(metrics["dice"])
+            accumulator["iou"].append(metrics["iou"])
+            accumulator["tp_px"] += metrics["tp"]
+            accumulator["fp_px"] += metrics["fp"]
+            accumulator["fn_px"] += metrics["fn"]
+
+            gt_has = metrics["area_gt"] > 0
+            pred_has = metrics["area_pred"] > 0
+            if gt_has and pred_has:
+                accumulator["det_tp"] += 1
+            elif not gt_has and pred_has:
+                accumulator["det_fp"] += 1
+            elif gt_has and not pred_has:
+                accumulator["det_fn"] += 1
+
+            rows.append(
+                {
+                    "image": image_path.name,
+                    "threshold": f"{threshold:.2f}",
+                    "has_oil_gt": int(gt_has),
+                    "has_oil_pred": int(pred_has),
+                    "area_gt_px": metrics["area_gt"],
+                    "area_pred_px": metrics["area_pred"],
+                    "dice": metrics["dice"],
+                    "iou": metrics["iou"],
+                    "tp_px": metrics["tp"],
+                    "fp_px": metrics["fp"],
+                    "fn_px": metrics["fn"],
+                }
+            )
+
+        if index % 50 == 0 or index == len(image_paths):
+            log(f"Binary validation inference {index}/{len(image_paths)}")
+
+    thresholds: dict[str, dict] = {}
+    for threshold in BINARY_THRESHOLDS:
+        accumulator = accumulators[threshold]
+        pooled = metrics_from_counts(
+            tp=accumulator["tp_px"],
+            fp=accumulator["fp_px"],
+            fn=accumulator["fn_px"],
+        )
+        detection = detection_metrics(
+            tp=accumulator["det_tp"],
+            fp=accumulator["det_fp"],
+            fn=accumulator["det_fn"],
+        )
+        thresholds[f"{threshold:.2f}"] = {
+            "threshold": threshold,
+            "images": len(image_paths),
+            "mean_image_dice": float(np.mean(accumulator["dice"])),
+            "mean_image_iou": float(np.mean(accumulator["iou"])),
+            "pooled_dice": pooled["dice"],
+            "pooled_iou": pooled["iou"],
+            "tp_px": accumulator["tp_px"],
+            "fp_px": accumulator["fp_px"],
+            "fn_px": accumulator["fn_px"],
+            "image_level_detection": detection,
+        }
+
+    csv_path = out_dir / "validation_binary_per_image.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    primary = thresholds[f"{0.25:.2f}"]
+    log(
+        "Binary validation at conf>=0.25: "
+        f"mean Dice={primary['mean_image_dice']:.4f}, mean IoU={primary['mean_image_iou']:.4f}, "
+        f"pooled Dice={primary['pooled_dice']:.4f}, pooled IoU={primary['pooled_iou']:.4f}, "
+        f"image recall={primary['image_level_detection']['recall']:.4f}"
+    )
+    return {
+        "images": len(image_paths),
+        "conf_min_used_for_inference": min(BINARY_THRESHOLDS),
+        "evaluation": "semantic binary oil mask after merging instance masks; empty GT/pred pair scores Dice=IoU=1",
+        "thresholds": thresholds,
+        "primary_threshold": 0.25,
+        "per_image_csv": str(csv_path),
+    }
+
+
 def evaluate_lookalike(model: YOLO, images_dir: Path, out_dir: Path, args, log) -> dict:
     """Measure image-level false alarms on held-out all-background OSD patches."""
     image_paths = sorted(
@@ -187,6 +366,7 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
         "pilot_metrics.json",
         "pilot_summary.json",
         "lookalike_per_image.csv",
+        "validation_binary_per_image.csv",
         "error.json",
     ):
         stale = out_dir / filename
@@ -324,6 +504,14 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
     )
     log(f"Ultralytics val results_dict: {json.dumps(val_metrics, ensure_ascii=False)}")
 
+    binary_validation = evaluate_positive_validation(
+        saved_model,
+        pilot_dir,
+        out_dir,
+        args,
+        log,
+    )
+
     lookalike = evaluate_lookalike(
         saved_model,
         pilot_dir / "lookalike_test" / "images",
@@ -421,7 +609,6 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
             "warmup_epochs": args.warmup_epochs,
             "freeze": args.freeze,
             "seed": args.seed,
-            "warmup_epochs": 0.0,
             "workers": args.workers,
             "iou_nms": args.iou_nms,
         },
@@ -429,6 +616,7 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
         "pilot_counts": counts,
         "training": training_summary,
         "validation_mask": validation_summary,
+        "validation_binary_mask": binary_validation,
         "validation_ultralytics_results_dict": val_metrics,
         "lookalike_holdout": lookalike,
         "primary_lookalike_threshold": 0.25,
@@ -440,6 +628,7 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
             "last_checkpoint": str(out_dir / "last.pt") if (out_dir / "last.pt").exists() else None,
             "train_results_csv": str(out_dir / "train_results.csv") if (out_dir / "train_results.csv").exists() else None,
             "lookalike_per_image_csv": str(out_dir / "lookalike_per_image.csv"),
+            "validation_binary_per_image_csv": str(out_dir / "validation_binary_per_image.csv"),
         },
         "interpretation": {
             "purpose": "One arm of the official YOLO-seg pilot: SOS positives with or without all-background look-alike negatives, using otherwise identical settings.",
@@ -456,6 +645,12 @@ def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progres
         "mask_precision": mask_precision,
         "mask_recall": mask_recall,
         "val_seg_loss": val_seg_loss,
+        "val_miou_conf010": binary_validation["thresholds"][f"{0.10:.2f}"]["mean_image_iou"],
+        "val_miou_conf025": binary_validation["thresholds"][f"{0.25:.2f}"]["mean_image_iou"],
+        "val_miou_conf050": binary_validation["thresholds"][f"{0.50:.2f}"]["mean_image_iou"],
+        "val_dice_conf010": binary_validation["thresholds"][f"{0.10:.2f}"]["mean_image_dice"],
+        "val_dice_conf025": binary_validation["thresholds"][f"{0.25:.2f}"]["mean_image_dice"],
+        "val_dice_conf050": binary_validation["thresholds"][f"{0.50:.2f}"]["mean_image_dice"],
         "lookalike_images": lookalike["images"],
         "lookalike_false_alarm_rate_conf010": lookalike["image_false_alarm"][f"{0.10:.2f}"]["false_alarm_rate"],
         "lookalike_false_alarm_rate_conf025": primary_lookalike["false_alarm_rate"],
