@@ -1,0 +1,484 @@
+"""One-epoch hard-negative pilot with the official Ultralytics YOLO-seg model.
+
+The starting checkpoint is the public COCO-pretrained ``yolo26s-seg.pt``. This
+script intentionally does not load H1 or apply any legacy Proto shim: the point
+of the pilot is to verify that the standard, trainable mask head learns and that
+its validation mask metrics stay non-degenerate after one epoch on Refined SOS
+positives plus all-background hard negatives.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import shutil
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+from ultralytics import YOLO
+
+from smoke_eval import format_duration, git_commit, numeric_dict, sha256_file
+
+LOOKALIKE_CONF_MIN = 0.05
+LOOKALIKE_THRESHOLDS = (0.10, 0.25, 0.50)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pilot-dir", default="/content/oil_hardneg_pilot")
+    parser.add_argument("--model", default="yolo26s-seg.pt", help="Official Ultralytics segmentation checkpoint")
+    parser.add_argument("--run-project", default="/content/hardneg_pilot_runs")
+    parser.add_argument(
+        "--out-dir",
+        default="/content/drive/MyDrive/MSDI2027_OilSpill/06_Experiments/hardneg_pilot_e1",
+    )
+    parser.add_argument("--experiment-id", default="HNP01_official_yolo26s_hardneg_pilot_e1")
+    parser.add_argument("--epochs", type=int, default=1)
+    parser.add_argument("--img-size", type=int, default=640)
+    parser.add_argument("--batch", type=int, default=8)
+    parser.add_argument("--lr0", type=float, default=1e-4)
+    parser.add_argument("--lrf", type=float, default=0.1)
+    parser.add_argument("--freeze", type=int, default=10, help="Number of initial layers to freeze; 0 disables")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--device", default="0")
+    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--iou-nms", type=float, default=0.7)
+    return parser.parse_args()
+
+
+def write_progress(path: Path, status: str, stage: str, started: float) -> None:
+    payload = {
+        "status": status,
+        "stage": stage,
+        "updated_utc": datetime.now(timezone.utc).isoformat(),
+        "elapsed_sec": time.perf_counter() - started,
+        "elapsed_hms": format_duration(time.perf_counter() - started),
+    }
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def normalize_row(row: dict) -> dict[str, str]:
+    return {str(key).strip(): ("" if value is None else str(value).strip()) for key, value in row.items() if key is not None}
+
+
+def read_last_results_row(path: Path) -> dict[str, str] | None:
+    if not path.exists():
+        return None
+    with path.open("r", newline="", encoding="utf-8") as handle:
+        rows = [normalize_row(row) for row in csv.DictReader(handle)]
+    return rows[-1] if rows else None
+
+
+def as_float(value) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float, np.floating, np.integer)):
+        value = float(value)
+        return value if math.isfinite(value) else None
+    try:
+        parsed = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
+def pick_mask_metric(metrics: dict, suffix: str) -> float | None:
+    """Pick a segmentation metric such as exactly ``metrics/mAP50(M)``."""
+    wanted = suffix.casefold()
+    for key, value in metrics.items():
+        if str(key).strip().casefold().endswith(wanted):
+            return as_float(value)
+    return None
+
+
+def find_result_value(row: dict[str, str] | None, column: str) -> float | None:
+    if not row:
+        return None
+    wanted = column.casefold()
+    for key, value in row.items():
+        if key.casefold() == wanted:
+            return as_float(value)
+    return None
+
+
+def evaluate_lookalike(model: YOLO, images_dir: Path, out_dir: Path, args, log) -> dict:
+    """Measure image-level false alarms on held-out all-background OSD patches."""
+    image_paths = sorted(
+        p for p in images_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
+    )
+    if not image_paths:
+        raise FileNotFoundError(f"No held-out look-alike images found in {images_dir}")
+
+    log(
+        f"Evaluating held-out look-alike set: {len(image_paths)} images, "
+        f"min_conf={LOOKALIKE_CONF_MIN} (rates derived at {list(LOOKALIKE_THRESHOLDS)})"
+    )
+    predictor = model.predict(
+        source=str(images_dir),
+        stream=True,
+        imgsz=args.img_size,
+        conf=LOOKALIKE_CONF_MIN,
+        iou=args.iou_nms,
+        retina_masks=True,
+        save=False,
+        verbose=False,
+    )
+
+    rows: list[dict] = []
+    for index, result in enumerate(predictor, start=1):
+        boxes = getattr(result, "boxes", None)
+        if boxes is not None and len(boxes) > 0:
+            confidences = boxes.conf.detach().cpu().numpy().astype(float)
+            max_conf = float(confidences.max()) if confidences.size else 0.0
+            n_boxes = int(len(boxes))
+        else:
+            max_conf = 0.0
+            n_boxes = 0
+        rows.append(
+            {
+                "image": Path(result.path).name,
+                "max_detection_confidence": max_conf,
+                "n_boxes_at_min_conf": n_boxes,
+            }
+        )
+        if index % 50 == 0 or index == len(image_paths):
+            log(f"Look-alike inference {index}/{len(image_paths)}")
+
+    csv_path = out_dir / "lookalike_per_image.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    by_threshold: dict[str, dict] = {}
+    for threshold in LOOKALIKE_THRESHOLDS:
+        false_alarm_images = sum(1 for row in rows if row["max_detection_confidence"] >= threshold)
+        by_threshold[f"{threshold:.2f}"] = {
+            "threshold": threshold,
+            "false_alarm_images": false_alarm_images,
+            "images": len(rows),
+            "false_alarm_rate": false_alarm_images / len(rows),
+        }
+    return {
+        "images": len(rows),
+        "all_ground_truth_has_oil": False,
+        "label_policy": "all images are OSD Class_0 or DARTIS no_oil; any positive prediction is an image-level false alarm",
+        "conf_min_used_for_inference": LOOKALIKE_CONF_MIN,
+        "image_false_alarm": by_threshold,
+        "per_image_csv": str(csv_path),
+    }
+
+
+def run(args, out_dir: Path, pilot_dir: Path, log, log_lines: list[str], progress_path: Path, started: float) -> int:
+    # A rerun must not leave previous results that could be mistaken for this run.
+    for filename in (
+        "best.pt",
+        "last.pt",
+        "train_results.csv",
+        "train_args.yaml",
+        "pilot_metrics.json",
+        "pilot_summary.json",
+        "lookalike_per_image.csv",
+        "error.json",
+    ):
+        stale = out_dir / filename
+        if stale.exists():
+            stale.unlink()
+
+    data_yaml = pilot_dir / "data.yaml"
+    manifest_path = pilot_dir / "manifest.json"
+    if not data_yaml.exists():
+        raise FileNotFoundError(f"Pilot data.yaml not found: {data_yaml}. Run prepare_hardneg_pilot.py first.")
+    if not manifest_path.exists():
+        raise FileNotFoundError(f"Pilot manifest not found: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    counts = manifest.get("counts", {})
+    if counts.get("train_positive", 0) <= 0 or counts.get("val_positive", 0) <= 0:
+        raise RuntimeError(f"Pilot manifest has no usable positive train/val data: {counts}")
+    if counts.get("train_hard_negative", 0) <= 0:
+        raise RuntimeError(f"Pilot manifest has no training hard negatives: {counts}")
+    if counts.get("heldout_lookalike", 0) <= 0:
+        raise RuntimeError(f"Pilot manifest has no held-out look-alike images: {counts}")
+
+    log(f"Pilot data: {json.dumps(counts, ensure_ascii=False)}")
+    log(f"Pilot manifest: {manifest_path}")
+    log(f"Output directory: {out_dir}")
+    log(f"Starting checkpoint: {args.model}")
+    log(
+        "Training configuration: "
+        f"epochs={args.epochs}, imgsz={args.img_size}, batch={args.batch}, lr0={args.lr0}, "
+        f"lrf={args.lrf}, freeze={args.freeze}, seed={args.seed}, workers={args.workers}"
+    )
+
+    model = YOLO(args.model)
+    starting_ckpt = Path(str(getattr(model, "ckpt_path", args.model)))
+    starting_sha = sha256_file(starting_ckpt) if starting_ckpt.is_file() else None
+    model_names = {str(k): str(v) for k, v in getattr(model, "names", {}).items()}
+    log(f"Starting model classes ({len(model_names)}): {model_names}")
+    log(f"Starting checkpoint resolved path: {starting_ckpt} | sha256={starting_sha}")
+
+    head = model.model.model[-1]
+    proto = getattr(head, "proto", None)
+    if proto is None:
+        raise RuntimeError("The starting checkpoint has no mask prototype branch; expected a YOLO-seg checkpoint")
+    if not hasattr(proto, "feat_refine"):
+        raise RuntimeError(
+            "The starting checkpoint appears to use the legacy single-scale Proto head. "
+            "Do not fine-tune H1 with this trainer; use the official 'yolo26s-seg.pt' checkpoint."
+        )
+    log(f"Mask branch check: head={type(head).__name__}, proto={type(proto).__name__}, feat_refine=True")
+
+    log("Training started. Progress is printed by Ultralytics and mirrored in progress.json.")
+    write_progress(progress_path, "running", "training", started)
+    training_started = time.perf_counter()
+    model.train(
+        data=str(data_yaml),
+        epochs=args.epochs,
+        imgsz=args.img_size,
+        batch=args.batch,
+        lr0=args.lr0,
+        lrf=args.lrf,
+        freeze=args.freeze if args.freeze > 0 else None,
+        seed=args.seed,
+        workers=args.workers,
+        device=args.device,
+        warmup_epochs=0.0,
+        project=str(Path(args.run_project).expanduser().resolve()),
+        name=args.experiment_id,
+        exist_ok=True,
+        plots=False,
+        verbose=True,
+        cache=False,
+    )
+    training_elapsed = time.perf_counter() - training_started
+    log(f"Training finished in {format_duration(training_elapsed)}")
+
+    save_dir = Path(getattr(model.trainer, "save_dir", Path(args.run_project) / args.experiment_id))
+    best_ckpt = save_dir / "weights" / "best.pt"
+    last_ckpt = save_dir / "weights" / "last.pt"
+    if not best_ckpt.exists():
+        if last_ckpt.exists():
+            log("[warn] best.pt missing; falling back to last.pt")
+            best_ckpt = last_ckpt
+        else:
+            raise FileNotFoundError(f"No trained checkpoint found in {save_dir / 'weights'}")
+    source_results = save_dir / "results.csv"
+    log(f"Ultralytics save_dir: {save_dir}")
+    log(f"Copying best checkpoint: {best_ckpt}")
+    saved_best = out_dir / "best.pt"
+    shutil.copy2(best_ckpt, saved_best)
+    if last_ckpt.exists():
+        shutil.copy2(last_ckpt, out_dir / "last.pt")
+    if source_results.exists():
+        shutil.copy2(source_results, out_dir / "train_results.csv")
+    if (save_dir / "args.yaml").exists():
+        shutil.copy2(save_dir / "args.yaml", out_dir / "train_args.yaml")
+    shutil.copy2(manifest_path, out_dir / "pilot_manifest.json")
+    best_hash = sha256_file(saved_best)
+    log(f"Fine-tuned checkpoint copied: {saved_best} | sha256={best_hash}")
+
+    training_row = read_last_results_row(source_results)
+    val_seg_loss = find_result_value(training_row, "val/seg_loss")
+    log(f"Last training row val/seg_loss: {val_seg_loss}")
+
+    # Re-load the copied checkpoint so the evaluation below is of the exact saved artifact.
+    saved_model = YOLO(str(saved_best))
+    log("Validating mask head on the pilot validation positives...")
+    val_started = time.perf_counter()
+    val = saved_model.val(
+        data=str(data_yaml),
+        split="val",
+        imgsz=args.img_size,
+        batch=args.batch,
+        conf=0.001,
+        iou=args.iou_nms,
+        workers=args.workers,
+        device=args.device,
+        project=str(Path(args.run_project).expanduser().resolve() / "val_runs"),
+        name=args.experiment_id,
+        exist_ok=True,
+        plots=False,
+        verbose=False,
+    )
+    val_metrics = numeric_dict(getattr(val, "results_dict", {}) or {})
+    mask_map50 = pick_mask_metric(val_metrics, "mAP50(M)")
+    mask_map50_95 = pick_mask_metric(val_metrics, "mAP50-95(M)")
+    mask_precision = pick_mask_metric(val_metrics, "precision(M)")
+    mask_recall = pick_mask_metric(val_metrics, "recall(M)")
+    box_map50 = pick_mask_metric(val_metrics, "mAP50(B)")
+    box_map50_95 = pick_mask_metric(val_metrics, "mAP50-95(B)")
+    val_elapsed = time.perf_counter() - val_started
+    log(
+        f"Validation mask mAP50={mask_map50}, mAP50-95={mask_map50_95}, "
+        f"precision={mask_precision}, recall={mask_recall}; elapsed {format_duration(val_elapsed)}"
+    )
+    log(f"Ultralytics val results_dict: {json.dumps(val_metrics, ensure_ascii=False)}")
+
+    lookalike = evaluate_lookalike(
+        saved_model,
+        pilot_dir / "lookalike_test" / "images",
+        out_dir,
+        args,
+        log,
+    )
+    primary_lookalike = lookalike["image_false_alarm"][f"{0.25:.2f}"]
+    log(
+        "Held-out look-alike image false alarms: "
+        + ", ".join(
+            f"conf>={item['threshold']:.2f}: {item['false_alarm_images']}/{item['images']} ({item['false_alarm_rate'] * 100:.2f}%)"
+            for item in lookalike["image_false_alarm"].values()
+        )
+    )
+
+    mask_nonzero = bool(
+        mask_map50 is not None
+        and mask_map50_95 is not None
+        and mask_map50 > 0
+        and mask_map50_95 > 0
+    )
+    seg_loss_finite = val_seg_loss is not None and math.isfinite(val_seg_loss)
+    status = "pilot_mask_ok" if (mask_nonzero and seg_loss_finite) else "pilot_mask_check_failed"
+    if not mask_nonzero:
+        log("[ALERT] Mask validation metrics are zero/missing; do NOT extend this run.")
+    if not seg_loss_finite:
+        log("[ALERT] val/seg_loss is missing or non-finite; do NOT extend this run.")
+    if status == "pilot_mask_ok":
+        log("PASS: mask head remained trainable and validation mask metrics are non-zero.")
+    else:
+        log(f"CHECK FAILED: status={status}")
+
+    elapsed = time.perf_counter() - started
+    validation_summary = {
+        "mask_map50": mask_map50,
+        "mask_map50_95": mask_map50_95,
+        "mask_precision": mask_precision,
+        "mask_recall": mask_recall,
+        "box_map50": box_map50,
+        "box_map50_95": box_map50_95,
+        "val_seg_loss_from_results_csv": val_seg_loss,
+        "mask_metrics_nonzero": mask_nonzero,
+        "val_seg_loss_finite": seg_loss_finite,
+        "elapsed_sec": val_elapsed,
+    }
+    training_summary = {
+        "epochs_requested": args.epochs,
+        "epochs_completed": args.epochs if source_results.exists() else None,
+        "elapsed_sec": training_elapsed,
+        "train_results_csv": "train_results.csv" if source_results.exists() else None,
+        "last_results_row": training_row,
+    }
+    metrics = {
+        "experiment_id": args.experiment_id,
+        "status": status,
+        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "git_commit": git_commit(),
+        "role": "AI-generated pilot output for researcher review",
+        "starting_checkpoint": str(args.model),
+        "starting_checkpoint_resolved": str(starting_ckpt),
+        "starting_checkpoint_sha256": starting_sha,
+        "fine_tuned_checkpoint": str(saved_best),
+        "fine_tuned_checkpoint_sha256": best_hash,
+        "starting_model_classes": model_names,
+        "train_config": {
+            "epochs": args.epochs,
+            "img_size": args.img_size,
+            "batch": args.batch,
+            "lr0": args.lr0,
+            "lrf": args.lrf,
+            "freeze": args.freeze,
+            "seed": args.seed,
+            "warmup_epochs": 0.0,
+            "workers": args.workers,
+            "iou_nms": args.iou_nms,
+        },
+        "pilot_data": str(pilot_dir),
+        "pilot_counts": counts,
+        "training": training_summary,
+        "validation_mask": validation_summary,
+        "validation_ultralytics_results_dict": val_metrics,
+        "lookalike_holdout": lookalike,
+        "primary_lookalike_threshold": 0.25,
+        "primary_lookalike_false_alarm_rate": primary_lookalike["false_alarm_rate"],
+        "elapsed_sec": elapsed,
+        "artifacts": {
+            "best_checkpoint": str(saved_best),
+            "last_checkpoint": str(out_dir / "last.pt") if (out_dir / "last.pt").exists() else None,
+            "train_results_csv": str(out_dir / "train_results.csv") if (out_dir / "train_results.csv").exists() else None,
+            "lookalike_per_image_csv": str(out_dir / "lookalike_per_image.csv"),
+        },
+        "interpretation": {
+            "purpose": "Pilot only: verify that the official YOLO-seg mask head trains stably with SOS positives plus all-background hard negatives.",
+            "not_the_final_method": "This pilot has no SOS-only control run and uses COCO pretraining, so it cannot by itself isolate the effect of hard negatives or support a before/after paper claim.",
+            "caution": "A non-zero mask mAP validates the pipeline, not that look-alike false positives have been solved.",
+        },
+    }
+    (out_dir / "pilot_metrics.json").write_text(json.dumps(metrics, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    compact = {
+        "experiment_id": args.experiment_id,
+        "status": status,
+        "mask_map50": mask_map50,
+        "mask_map50_95": mask_map50_95,
+        "mask_precision": mask_precision,
+        "mask_recall": mask_recall,
+        "val_seg_loss": val_seg_loss,
+        "lookalike_images": lookalike["images"],
+        "lookalike_false_alarm_rate_conf010": lookalike["image_false_alarm"][f"{0.10:.2f}"]["false_alarm_rate"],
+        "lookalike_false_alarm_rate_conf025": primary_lookalike["false_alarm_rate"],
+        "lookalike_false_alarm_rate_conf050": lookalike["image_false_alarm"][f"{0.50:.2f}"]["false_alarm_rate"],
+        "fine_tuned_checkpoint": str(out_dir / "best.pt"),
+        "fine_tuned_checkpoint_sha256": best_hash,
+        "elapsed_sec": elapsed,
+    }
+    (out_dir / "pilot_summary.json").write_text(json.dumps(compact, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    (out_dir / "train.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+    log(f"Saved pilot metrics: {out_dir / 'pilot_metrics.json'}")
+    log(f"Total elapsed: {format_duration(elapsed)}")
+    write_progress(progress_path, "completed" if status == "pilot_mask_ok" else "check_failed", "done", started)
+    return 0
+
+
+def main() -> int:
+    args = parse_args()
+    started = time.perf_counter()
+    out_dir = Path(args.out_dir).expanduser().resolve()
+    pilot_dir = Path(args.pilot_dir).expanduser().resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    progress_path = out_dir / "progress.json"
+    log_lines: list[str] = []
+
+    def log(message: str) -> None:
+        line = f"[{datetime.now().strftime('%H:%M:%S')}] {message}"
+        print(line, flush=True)
+        log_lines.append(line)
+
+    try:
+        return run(args, out_dir, pilot_dir, log, log_lines, progress_path, started)
+    except Exception as exc:
+        log(f"ERROR: {type(exc).__name__}: {exc}")
+        (out_dir / "train.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+        (out_dir / "error.json").write_text(
+            json.dumps(
+                {
+                    "status": "failed",
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                    "updated_utc": datetime.now(timezone.utc).isoformat(),
+                    "elapsed_sec": time.perf_counter() - started,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        write_progress(progress_path, "failed", "error", started)
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit(main())

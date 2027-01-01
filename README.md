@@ -26,12 +26,15 @@ src/offline_analysis.py        # bảng + 5 hình từ CSV E01/E03, không cần
 src/extra_offline_analysis.py  # sai số diện tích + độ nhạy mask toàn tile (CPU)
 src/make_architecture_figure.py # sơ đồ kiến trúc H1 + quy trình đánh giá (CPU)
 src/make_data_samples.py       # lưới tile SAR + GT mask, phân bố diện tích (CPU)
+src/prepare_hardneg_pilot.py    # tạo pilot Refined SOS + OSD Class_0 hard negatives
+src/train_hardneg_pilot.py      # train 1 epoch official YOLO-seg, kiểm tra mask + look-alike
 tests/test_metrics.py          # unit test metric (chạy local không cần GPU)
 notebooks/colab_smoke_H1.ipynb # notebook Colab
 notebooks/colab_finetune_H1.ipynb # notebook Colab cho E02
 notebooks/colab_calibration_H1.ipynb # notebook Colab cho E03
 notebooks/colab_TTA_imgsz_H1.ipynb # notebook Colab cho E04 (imgsz × TTA)
 notebooks/colab_data_samples.ipynb # notebook Colab cho hình dữ liệu mẫu (CPU)
+notebooks/colab_hardneg_pilot.ipynb # notebook Colab pilot hard-negative 1 epoch
 requirements.txt
 ```
 
@@ -101,6 +104,8 @@ Notebook này:
 
 Cấu hình hiện tại: `lr0=0.0005`, `batch=16`, `imgsz=640`, `freeze=null`, `seed=42`. Thời gian ước tính 20–40 phút trên T4.
 
+**Lưu ý lịch sử:** E02 đã bị loại vì trainer hiện tại dựng lại nhánh mask `Proto` cũ thành `Proto26` và mask sụp. Không dùng checkpoint E02 và không lặp lại cách fine-tune H1 này.
+
 ## 6. E03 — hiệu chỉnh ngưỡng, chỉ suy luận
 
 **E02 đã bị loại** vì nhánh mask hỏng sau khi fine-tune. E03 thay thế bằng một thí nghiệm chỉ suy luận, tốn ít GPU:
@@ -125,20 +130,40 @@ https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/no
 
 Quét 4 cấu hình trên validation 960 ảnh: `640/no-TTA`, `640/TTA`, `768/no-TTA`, `768/TTA`; mỗi cấu hình chọn ngưỡng confidence trên validation. Cấu hình tốt nhất theo mean image Dice validation được đánh giá một lần trên full test 1.615 ảnh. Không train, không dùng test để chọn.
 
-## 8. Hình dữ liệu mẫu và kiến trúc
+## 8. Pilot hard-negative fine-tuning 1 epoch (official YOLO-seg)
+
+```text
+https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/notebooks/colab_hardneg_pilot.ipynb
+```
+
+Pilot chỉ để kiểm tra nhánh mask của checkpoint Ultralytics chính thức `yolo26s-seg.pt` có train ổn định không:
+
+- Refined SOS: 600 ảnh dương train, 200 ảnh dương validation;
+- OSD `Class_0`: 150 hard negatives train (label rỗng), 200 ảnh giữ riêng làm look-alike test;
+- `epochs=1`, `imgsz=640`, `batch=8`, `lr0=1e-4`, `freeze=10`, `seed=42`;
+- sau train, kiểm tra mask mAP trên validation và tỷ lệ ảnh báo nhầm trên 200 look-alike chưa train.
+
+Lưu ý: pilot chưa có nhánh đối chứng SOS-only, nên **chưa được kết luận hard negatives cải thiện bao nhiêu điểm %**. Nếu `status=pilot_mask_ok`, bước tiếp theo mới là so sánh hai lần train giống hệt nhau: SOS-only so với SOS + hard negatives.
+
+Không dùng H1 trong notebook này. Nếu `status=pilot_mask_check_failed`, dừng và không kéo dài epoch.
+
+## 9. Hình dữ liệu mẫu và kiến trúc
 
 - Notebook CPU: `notebooks/colab_data_samples.ipynb` tạo lưới 6 tile SAR + ground-truth overlay và biểu đồ phân bố diện tích.
 - Sơ đồ H1 và quy trình đánh giá đã tạo sẵn tại `07_Results/architecture_figures/` trên Drive; script `src/make_architecture_figure.py`.
 
-## 9. Lưu ý khoa học và giấy phép
+## 10. Lưu ý khoa học và giấy phép
 
 - H1 là model cộng đồng **chưa được kiểm chứng độc lập**; metric trong model card là do tác giả báo cáo. Kết quả smoke test không thay thế tái lập đầy đủ.
 - Split YOLO có cảnh báo tile cùng scene có thể nằm ở các split khác nhau; ghi rõ hạn chế khi báo cáo.
 - H1 weights: **AGPL-3.0**; dataset: **CC BY 4.0**. Nếu phát hành code/trọng số phái sinh, tuân thủ AGPL và ghi công.
+- Checkpoint official `yolo26s-seg.pt` thuộc Ultralytics (AGPL-3.0); Refined SOS là CC BY 4.0; OSD/CSIRO là CC BY-SA 4.0; DARTIS là CC BY 4.0. Ghi công đầy đủ khi dùng.
+- Pilot gán toàn bộ ảnh OSD `Class_0` là background, nên chỉ đo **image-level false alarm**, không có pixel-level ground truth cho look-alike. OSD `Class_0` gồm cả clean sea và look-alikes, không phải toàn bộ đều khó.
+- `Class_1` (có dầu) của OSD không được dùng làm negative. Tập 200 ảnh look-alike giữ riêng không xuất hiện trong train.
 - Chưa chọn giấy phép cho repo này; để **private** cho đến khi nhóm quyết định. Trong buổi test có thể public tạm thời vì repo chỉ chứa code.
 - Không đưa dataset, checkpoint, token, API key lên GitHub.
 
-## 10. Kiểm tra local (không cần GPU)
+## 11. Kiểm tra local (không cần GPU)
 
 ```powershell
 cd D:\Research\automated\msdi2027-oil-spill
