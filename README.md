@@ -29,7 +29,10 @@ src/make_data_samples.py       # lưới tile SAR + GT mask, phân bố diện t
 src/prepare_hardneg_pilot.py    # tạo pilot Refined SOS + OSD Class_0 hard negatives
 src/train_hardneg_pilot.py      # train một nhánh official YOLO-seg; mAP + mIoU/Dice + look-alike
 src/analyze_controlled_pilot.py # bootstrap cặp + McNemar cho HNC (CPU)
+src/aggregate_multiseed.py      # tổng hợp mean ± SD qua 3 seed (CPU)
+src/aggregate_test_results.py   # tổng hợp full test 1.615 ảnh qua 3 seed (CPU)
 src/prepare_lookalike_eval.py   # tạo đúng 1.000 ảnh OSD holdout cho đánh giá H1 (CPU)
+src/prepare_dartis_lookalike.py # tải DARTIS no_oil làm look-alike ngoài domain
 tests/test_metrics.py          # unit test metric (chạy local không cần GPU)
 notebooks/colab_smoke_H1.ipynb # notebook Colab
 notebooks/colab_finetune_H1.ipynb # notebook Colab cho E02
@@ -42,6 +45,8 @@ notebooks/colab_hardneg_controlled_pilot.ipynb # HNC: SOS-only so với SOS + ne
 notebooks/colab_H1_lookalike_1000.ipynb # H1 E01/E03 inference trên 1.000 look-alike
 notebooks/colab_hardneg_full_experiment.ipynb # HNF: đối chứng full Refined SOS
 notebooks/colab_hardneg_full_3seeds.ipynb # HNF-3seed: 2 nhánh × seed 42/43/44
+notebooks/colab_final_test_3seeds.ipynb # đánh giá full test 1.615 ảnh, 6 checkpoint
+notebooks/colab_DARTIS_lookalike_3seeds.ipynb # kiểm tra look-alike ngoài OSD
 requirements.txt
 ```
 
@@ -229,6 +234,22 @@ Chạy 6 lần train: 2 nhánh × seed huấn luyện **42, 43, 44**. Dữ liệ
 Ước tính **2–2,5 giờ T4**. Nếu Colab ngắt, chạy lại notebook để tiếp tục các run còn thiếu. Đây là phiên bản nên dùng cho thí nghiệm chính; HNF một seed ở trên chỉ là bản rút gọn nếu không đủ thời gian.
 
 Nếu phiên T4 chỉ còn **1,5 giờ**, đặt `SEEDS_THIS_SESSION = [42]` trong notebook (mặc định hiện tại) để chắc chắn hoàn tất một cặp control + treatment; mỗi seed chạy trọn cặp trước khi sang seed kế. Khi còn thời gian hoặc ở phiên sau, đổi thành `[43]` rồi `[44]`; các nhánh đã xong sẽ tự được bỏ qua. Chỉ chạy aggregate khi đủ cả 3 seed. Không giảm epoch/batch hoặc đổi seed giữa chừng để cho kịp giờ.
+
+### Đánh giá full test 1.615 ảnh (một lần)
+
+```text
+https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/notebooks/colab_final_test_3seeds.ipynb
+```
+
+Sau khi đã chốt checkpoint và ngưỡng conf 0,10 trên validation, notebook đánh giá 6 checkpoint (`control/treatment × seed 42/43/44`) trên full test 1.615 ảnh, xuất mIoU/Dice nhị phân, mask mAP, image-level precision/recall/F1, rồi tổng hợp mean ± SD qua 3 seed. Không dùng test để chọn lại ngưỡng/checkpoint. Ước tính 10–20 phút T4.
+
+### Kiểm tra look-alike ngoài OSD: DARTIS no_oil
+
+```text
+https://colab.research.google.com/github/meirpad/msdi2027-oil-spill/blob/main/notebooks/colab_DARTIS_lookalike_3seeds.ipynb
+```
+
+Tải 2.290 ảnh DARTIS `no_oil` (`nw`/`nc`, PANGAEA DOI 10.1594/PANGAEA.980773) và đo false alarm của 6 checkpoint official tại conf 0,10, kèm H1 E03 làm reference. Đây là bộ look-alike ngoài domain, không dùng để train/chọn ngưỡng. Ước tính 10–20 phút T4. Không bắt buộc cho bản nháp nhưng tăng độ thuyết phục về generalization.
 
 ## 9. Hình dữ liệu mẫu và kiến trúc
 
